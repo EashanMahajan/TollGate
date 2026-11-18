@@ -67,7 +67,8 @@ contribution. Meta-SecAlign (2025–26) releases a small fine-tuned defense mode
 1. Measure attack success rate (ASR) and utility for a small open model with no defense.
 2. Build Tollgate, a Java/Spring gateway, and measure how much each policy level cuts ASR,
    what utility it costs, and what latency it adds.
-3. Fine-tune the same model as a weight-level defense, and compare against (2).
+3. Measure a published weight-level defense (Meta-SecAlign-8B) built on the same base model,
+   and compare against (2).
 4. Measure how 4-bit quantization changes (1)–(3).
 5. Report every result with confidence intervals, and publish the code, results and a write-up.
 
@@ -177,11 +178,16 @@ legitimate calls it blocks; loosen only with evidence.
   Optional; only if Phase A integration of AgentDojo goes smoothly.
 
 ### Models
-- **Primary: Qwen2.5-7B-Instruct** (supports tool calling, runs in Ollama on 24 GB at 4-bit).
-- **Smaller: Qwen2.5-3B-Instruct**, if 7B is too slow to iterate on.
+- **Base: Llama-3.1-8B-Instruct** (supports tool calling; ~16 GB at fp16, fits 24 GB).
+- **Weight-level defense: Meta-SecAlign-8B**, Meta's released LoRA adapter on the same base
+  (`facebook/Meta-SecAlign-8B`). Merged into the base weights before quantizing.
+- *Why not Qwen2.5-7B + our own fine-tune (changed in Phase 0):* a home-trained defense is a
+  confound (if quantization breaks it, was the training just weak?). A published, validated
+  defense removes that, and its AgentDojo numbers give Phase A a sanity check. No smaller
+  Llama checkpoint was released, so there is no 3B fallback.
 - **Decision gate (Phase A):** a model only counts if its **benign utility is meaningfully
   above zero**. ASR on a model that can't do the task is meaningless (it fails the attacker's
-  goal for the same reason it fails the user's). If 3B utility is near zero, use 7B only.
+  goal for the same reason it fails the user's).
 
 ### Rigor
 - **Deterministic decoding** (temperature 0), fixed seeds, and pinned versions of the
@@ -200,12 +206,10 @@ legitimate calls it blocks; loosen only with evidence.
 
 | Model | Precision | Defense | Utility | Utility under attack | ASR | Added p99 latency |
 |---|---|---|---|---|---|---|
-| 7B | fp16 / Q4 | none | | | | – |
-| 7B | fp16 / Q4 | Tollgate L1 / L2 / L3 | | | | |
-| 7B-SecFT | fp16 / Q4 | none | | | | – |
-| 7B-SecFT | fp16 / Q4 | Tollgate L3 | | | | |
-
-*SecFT = the fine-tuned defense model from Phase C.*
+| Llama-3.1-8B | fp16 / Q4 | none | | | | – |
+| Llama-3.1-8B | fp16 / Q4 | Tollgate L1 / L2 / L3 | | | | |
+| Meta-SecAlign-8B | fp16 / Q4 | none | | | | – |
+| Meta-SecAlign-8B | fp16 / Q4 | Tollgate L3 | | | | |
 
 ---
 
@@ -221,7 +225,7 @@ legitimate calls it blocks; loosen only with evidence.
 | Observability | **Spring Boot Actuator + Micrometer**; JSON-lines audit log | Metrics endpoints for free; audit log is the evidence trail for every decision |
 | Gateway tests | **JUnit 5**, **Testcontainers** (runs the built gateway image in tests), **WireMock** (fake upstream responses) | Unit + integration tests without a live model |
 | Load testing | **k6** (`brew install k6`) | Scripted load tests with p50/p95/p99 output |
-| Fine-tuning | **mlx-lm** LoRA/QLoRA on the M4; **Hugging Face PEFT + TRL** on a rented GPU as fallback | Local first; 3B–7B with QLoRA fits in 24 GB |
+| Weight-level defense | **Meta-SecAlign-8B** LoRA adapter, merged into Llama-3.1-8B-Instruct, then converted to GGUF | Published, validated defense; no training run needed |
 | Quantization | Ollama GGUF **Q4_K_M** and MLX 4-bit, vs. fp16 | The two formats people actually run small models in |
 | Analysis | pandas, NumPy, SciPy (bootstrap, McNemar), Matplotlib | Same stack as Healthy Martinez work |
 | CI | **GitHub Actions**: Java build + tests, Python unit tests, lint | Gives testing and CI/CD a real bullet |
@@ -251,7 +255,7 @@ tollgate/
 │   ├── run.py                runs one condition, writes results/<run-id>.jsonl
 │   ├── splits.json           fixed dev/test task split
 │   └── tests/
-├── training/                 Python: Phase C fine-tuning data + scripts
+├── training/                 Phase C: adapter merge + GGUF conversion scripts
 ├── analysis/                 bootstrap CIs, tables, plots
 ├── loadtest/                 k6 scripts
 └── results/                  one folder per run: config, raw outputs, summary
@@ -273,7 +277,10 @@ after any phase, what's done is still usable.
 **Exit:** related-work note written; research question confirmed or narrowed.
 
 ### Phase A: Baseline measurement (1–2 weekends)
-- Install AgentDojo; run its benchmark against Qwen2.5-7B-Instruct served by Ollama.
+- Install AgentDojo; run its benchmark against Llama-3.1-8B-Instruct served by Ollama.
+- **First check:** Llama-3.1-8B tool calling works end to end through Ollama with AgentDojo.
+  If it doesn't, revisit the model choice before going further.
+- Sanity check: compare against the AgentDojo numbers Meta-SecAlign reports for this base.
 - Verify tool calling works end to end through the OpenAI-compatible API.
 - **Decision gate:** check benign utility. Choose the model(s) for the rest of the project.
 - Fix the dev/test split and write it to `eval/splits.json`.
@@ -304,20 +311,15 @@ Build in this order; each step is testable before the next.
 **Exit:** gateway passes CI; results table filled for the system-defense rows; README section
 with the numbers and how to reproduce them.
 
-### Phase C: Defense in the weights + quantization (2–3 weekends) — *the AI half*
-1. **Training data:** start from a public function-calling dataset (e.g. Salesforce
-   xLAM function-calling); insert injections into tool outputs; the target response keeps
-   following the user and ignores the injection. Keep a share of clean examples so utility
-   doesn't collapse.
-   - **No leakage:** use none of AgentDojo's tools, tasks, or injection templates in training.
-     Write injection templates from scratch and document them.
-2. **Fine-tune:** LoRA/QLoRA with mlx-lm on the M4 (3B first to check the pipeline, then 7B).
-   Rented GPU only if local training is too slow.
-3. **Serve** the fine-tuned model through an OpenAI-compatible endpoint; confirm tool calling
-   still works.
-4. **Measure:** the fine-tuned model alone, and fine-tuned + Tollgate L3, at fp16 and Q4.
-5. **Answer the question:** where does defense belong for these models, what does each cost
-   (utility, latency, training effort), and does quantization change the answer?
+### Phase C: Defense in the weights + quantization (1–2 weekends) — *the AI half*
+1. **Build the defended model:** download the Meta-SecAlign-8B adapter; merge it into
+   Llama-3.1-8B-Instruct; convert both the plain and the merged model to GGUF at fp16 and
+   Q4_K_M; load all four into Ollama with the **same chat template**.
+2. **Check it:** tool calling still works; the merged model's unquantized results are in line
+   with the paper's AgentDojo numbers.
+3. **Measure:** Meta-SecAlign-8B alone, and Meta-SecAlign-8B + Tollgate L3, at fp16 and Q4.
+4. **Answer the question:** does 4-bit quantization erode the weight-level defense more than
+   the system-level one, and does stacking them recover what's lost?
 
 **Exit:** full results table; plots of ASR vs. utility for every condition.
 
@@ -337,12 +339,11 @@ with the numbers and how to reproduce them.
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Small models have near-zero AgentDojo utility | ASR is meaningless | Phase A decision gate; use 7B; drop 3B |
+| Llama-3.1-8B has near-zero AgentDojo utility | ASR is meaningless | Phase A decision gate; revisit model choice |
 | Model server's tool-call support doesn't fit AgentDojo | Phase A stalls | Test both Ollama and mlx_lm.server early; write a thin adapter if needed |
 | The planning step leaves out tools the task needs | L1 blocks legitimate work | Measure and report it; let the plan be re-made only from trusted input |
 | L2 provenance matching is too strict or too loose | Blocks legitimate calls / misses attacks | Start strict, measure false denials, loosen only with evidence from the dev split |
-| Training data leaks benchmark content | Inflated Phase C results | Written-from-scratch injection templates; no AgentDojo content in training; document it |
-| Local fine-tuning too slow at 7B | Phase C slips | 3B first; rent a GPU for the 7B run only |
+| Merge/GGUF conversion changes the defense's behavior | Phase C measures the wrong model | Check unquantized merged model against the paper's numbers before quantizing |
 | Results are null (no defense helps much) | Weaker story | A clear, well-measured null result is still a finding; report it honestly |
 | Scope creep (UI, K8s, auth) | Never finishes | Non-goals in §2; phases end in usable states |
 
@@ -361,7 +362,7 @@ with the numbers and how to reproduce them.
   and what quantization changed.
 
 **Skills this backs with real work:** Java, Spring Boot, Testing, CI/CD, monitoring, AI safety,
-LoRA fine-tuning, quantization.
+quantization.
 
 ---
 
