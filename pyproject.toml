@@ -1,0 +1,26 @@
+[project]
+name = "tollgate"
+version = "0.1.0"
+description = "Policy gateway for LLM agent tool calls: weight-level vs. system-level prompt-injection defense on small models"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "agentdojo>=0.1.35",
+    "matplotlib>=3.11.2",
+    "numpy>=2.4.6",
+    "openai>=3.55.0",
+    "pandas>=3.1.1",
+    "scipy>=1.17.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.5",
+]
+train = [
+    "mlx-lm>=0.32.2 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
+]
+
+[tool.uv]
+default-groups = ["dev", "train"]
