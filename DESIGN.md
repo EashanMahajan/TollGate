@@ -6,9 +6,11 @@ Tollgate is a policy gateway for LLM agents. Every tool call an agent wants to m
 through it, and gets checked against what the user actually asked for, before it runs. The
 project uses it to answer one research question:
 
-> **For small tool-calling models, where should prompt-injection defense live: in the
-> weights (fine-tuning), or in the system (a gateway)? And what does quantization do to
-> both?**
+> **For small open models, does 4-bit quantization erode a weight-level prompt-injection
+> defense more than a system-level one, and does stacking the two recover what's lost?**
+
+*(Narrowed in Phase 0, 2026-11-18, from "where should defense live, and what does
+quantization do to both?" See `docs/related-work.md`.)*
 
 The deliverable is a measured answer (attack success rate vs. task utility, with
 confidence intervals) plus the gateway itself, built as a production-grade Java service.
@@ -52,8 +54,10 @@ Verify each before citing it; this list is a starting point, not a bibliography.
 
 **What should be new here:** the head-to-head of weight-level vs. system-level defense on the
 *same* small open models, *including* the effect of quantization, with paired confidence
-intervals. Confirm in Phase 0 that this comparison isn't already published; if it is, narrow
-the angle (e.g. focus on quantization, or on the latency/utility cost of each defense).
+intervals. **Phase 0 result** (`docs/related-work.md`): no published work applies fp16 vs.
+4-bit to both defense types on the same model, so quantization is the main contribution.
+The gateway mechanism itself overlaps CapLite (2026) and CaMeL, and is the instrument, not the
+contribution. Meta-SecAlign (2025–26) releases a small fine-tuned defense model.
 
 ---
 
