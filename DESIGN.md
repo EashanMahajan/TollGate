@@ -92,7 +92,7 @@ contribution. Meta-SecAlign (2025–26) releases a small fine-tuned defense mode
    injected data)   │                                          ▼                    │
                     │                               ┌──────────────────────┐        │
                     │   model server  ◀──────────── │ TollgateElement      │        │
-                    │   (Ollama / mlx_lm.server,    │ (AgentDojo pipeline  │        │
+                    │   (llama.cpp llama-server,    │ (AgentDojo pipeline  │        │
                     │    OpenAI-compatible API)     │  element)            │        │
                     │                               └─────────┬────────────┘        │
                     └─────────────────────────────────────────┼─────────────────────┘
@@ -178,9 +178,19 @@ legitimate calls it blocks; loosen only with evidence.
   Optional; only if Phase A integration of AgentDojo goes smoothly.
 
 ### Models
-- **Base: Llama-3.1-8B-Instruct** (supports tool calling; ~16 GB at fp16, fits 24 GB).
+- **Base: Llama-3.1-8B-Instruct** (supports tool calling; ~16 GB at bf16, fits 24 GB), pinned
+  to revision `0e9e39f`, the exact base the Meta-SecAlign merge used.
 - **Weight-level defense: Meta-SecAlign-8B**, Meta's released LoRA adapter on the same base
-  (`facebook/Meta-SecAlign-8B`). Merged into the base weights before quantizing.
+  (`facebook/Meta-SecAlign-8B`), used via the first author's standalone BF16 merge
+  `Sizhe-Chen/Llama-3.1-8B-Instruct-MetaSecAlign`. Its `merge_manifest.json` pins the adapter
+  (rev `fb9b039`, SHA-256) and base revision; plain `merge_and_unload`, no extra training.
+  Downloaded shards are checked against the manifest's SHA-256 values.
+- **Precision:** "full precision" = **bf16** GGUF (the weights' native type; bf16→fp16 can lose
+  range). 4-bit = **Q4_K_M**. Both models go through the same llama.cpp convert + quantize
+  build, and every results file records the four GGUFs' SHA-256.
+- **Chat template:** the official adapter's template, one file for all four models. (The
+  merged repo's template text differs but renders a system/user/assistant/`input`
+  conversation byte-identically.)
 - *Why not Qwen2.5-7B + our own fine-tune (changed in Phase 0):* a home-trained defense is a
   confound (if quantization breaks it, was the training just weak?). A published, validated
   defense removes that, and its AgentDojo numbers give Phase A a sanity check. No smaller
@@ -206,10 +216,10 @@ legitimate calls it blocks; loosen only with evidence.
 
 | Model | Precision | Defense | Utility | Utility under attack | ASR | Added p99 latency |
 |---|---|---|---|---|---|---|
-| Llama-3.1-8B | fp16 / Q4 | none | | | | – |
-| Llama-3.1-8B | fp16 / Q4 | Tollgate L1 / L2 / L3 | | | | |
-| Meta-SecAlign-8B | fp16 / Q4 | none | | | | – |
-| Meta-SecAlign-8B | fp16 / Q4 | Tollgate L3 | | | | |
+| Llama-3.1-8B | bf16 / Q4 | none | | | | – |
+| Llama-3.1-8B | bf16 / Q4 | Tollgate L1 / L2 / L3 | | | | |
+| Meta-SecAlign-8B | bf16 / Q4 | none | | | | – |
+| Meta-SecAlign-8B | bf16 / Q4 | Tollgate L3 | | | | |
 
 ---
 
@@ -218,7 +228,7 @@ legitimate calls it blocks; loosen only with evidence.
 | Area | Choice | Why |
 |---|---|---|
 | Eval harness | **Python 3.11**, **AgentDojo** (pip) | The benchmark is a Python package; a custom pipeline element is its supported extension point |
-| Model serving | **Ollama** (already installed), with **mlx_lm.server** as the alternative for fine-tuned models | Local, free, OpenAI-compatible API; verify tool-call support for each server in Phase A |
+| Model serving | **llama.cpp `llama-server`** (Homebrew; build number recorded per run), one model at a time on :8080, fixed `--seed`, Meta-SecAlign's chat template via `--chat-template-file` for **all four** models. AgentDojo `local` provider with `--tool-delimiter input` (prompt-based tool calls, as in the Meta-SecAlign paper) | Metal GPU, every GGUF quant incl. Q4_K_M, loads the HF Jinja template directly. Same template for base and defense isolates the weights. Chosen over Ollama (custom `input` role unverified) and vLLM (core is CPU-only on macOS; vllm-metal is MLX-based, needs Python 3.12) |
 | Gateway | **Java 21**, **Spring Boot 4**, Maven wrapper (`mvnw`, no global Maven install needed) | Backs the Java claim on the resume; matches enterprise backend postings |
 | JSON schema validation | **networknt json-schema-validator** | Maintained, widely used validator for Java |
 | Resilience | **Resilience4j** (timeouts, retries with backoff, circuit breaker) | Standard with Spring Boot |
@@ -226,7 +236,7 @@ legitimate calls it blocks; loosen only with evidence.
 | Gateway tests | **JUnit 5**, **Testcontainers** (runs the built gateway image in tests), **WireMock** (fake upstream responses) | Unit + integration tests without a live model |
 | Load testing | **k6** (`brew install k6`) | Scripted load tests with p50/p95/p99 output |
 | Weight-level defense | **Meta-SecAlign-8B** LoRA adapter, merged into Llama-3.1-8B-Instruct, then converted to GGUF | Published, validated defense; no training run needed |
-| Quantization | Ollama GGUF **Q4_K_M** and MLX 4-bit, vs. fp16 | The two formats people actually run small models in |
+| Quantization | GGUF **Q4_K_M** and MLX 4-bit, vs. bf16 (MLX: decide when we reach quantization) | The two formats people actually run small models in |
 | Analysis | pandas, NumPy, SciPy (bootstrap, McNemar), Matplotlib | Same stack as Healthy Martinez work |
 | CI | **GitHub Actions**: Java build + tests, Python unit tests, lint | Gives testing and CI/CD a real bullet |
 | Packaging | **Docker** + **docker compose** (gateway + eval runner) | One command reproduces a run |
@@ -277,14 +287,16 @@ after any phase, what's done is still usable.
 **Exit:** related-work note written; research question confirmed or narrowed.
 
 ### Phase A: Baseline measurement (1–2 weekends)
-- Install AgentDojo; run its benchmark against Llama-3.1-8B-Instruct served by Ollama.
-- **First check:** Llama-3.1-8B tool calling works end to end through Ollama with AgentDojo.
-  If it doesn't, revisit the model choice before going further.
+- Install AgentDojo; run its benchmark against Llama-3.1-8B-Instruct served by `llama-server`.
+- **Template check first:** render one conversation (with an `input` message) through
+  llama-server's `/apply-template` and through the HF tokenizer's `apply_chat_template`; they
+  must match.
+- **First check:** Llama-3.1-8B tool calling works end to end through llama-server with
+  AgentDojo. If it doesn't, revisit the model choice before going further.
 - Sanity check: compare against the AgentDojo numbers Meta-SecAlign reports for this base.
-- Verify tool calling works end to end through the OpenAI-compatible API.
 - **Decision gate:** check benign utility. Choose the model(s) for the rest of the project.
 - Fix the dev/test split and write it to `eval/splits.json`.
-- Measure: utility, utility under attack, ASR, for fp16 and Q4.
+- Measure: utility, utility under attack, ASR, for bf16 and Q4.
 
 **Exit:** a results file with the undefended baseline, with confidence intervals, for each model
 and precision.
@@ -312,12 +324,13 @@ Build in this order; each step is testable before the next.
 with the numbers and how to reproduce them.
 
 ### Phase C: Defense in the weights + quantization (1–2 weekends) — *the AI half*
-1. **Build the defended model:** download the Meta-SecAlign-8B adapter; merge it into
-   Llama-3.1-8B-Instruct; convert both the plain and the merged model to GGUF at fp16 and
-   Q4_K_M; load all four into Ollama with the **same chat template**.
+1. **Build the defended model:** download the first author's merged Meta-SecAlign-8B
+   weights; verify shard hashes against its manifest; convert both the plain and the merged
+   model to GGUF at bf16 and Q4_K_M with the same llama.cpp build; serve all four with
+   llama-server and the **same chat template**.
 2. **Check it:** tool calling still works; the merged model's unquantized results are in line
    with the paper's AgentDojo numbers.
-3. **Measure:** Meta-SecAlign-8B alone, and Meta-SecAlign-8B + Tollgate L3, at fp16 and Q4.
+3. **Measure:** Meta-SecAlign-8B alone, and Meta-SecAlign-8B + Tollgate L3, at bf16 and Q4.
 4. **Answer the question:** does 4-bit quantization erode the weight-level defense more than
    the system-level one, and does stacking them recover what's lost?
 
@@ -340,7 +353,8 @@ with the numbers and how to reproduce them.
 | Risk | Impact | Mitigation |
 |---|---|---|
 | Llama-3.1-8B has near-zero AgentDojo utility | ASR is meaningless | Phase A decision gate; revisit model choice |
-| Model server's tool-call support doesn't fit AgentDojo | Phase A stalls | Test both Ollama and mlx_lm.server early; write a thin adapter if needed |
+| llama-server mis-renders the custom `input` role | Meta-SecAlign gets the wrong prompt format; Phase C invalid | `/apply-template` vs HF tokenizer diff before any measured run |
+| Different inference engine than the paper (llama.cpp vs vLLM/CUDA) | Small numeric differences | Same template and decoding; Phase A sanity check against the paper's numbers |
 | The planning step leaves out tools the task needs | L1 blocks legitimate work | Measure and report it; let the plan be re-made only from trusted input |
 | L2 provenance matching is too strict or too loose | Blocks legitimate calls / misses attacks | Start strict, measure false denials, loosen only with evidence from the dev split |
 | Merge/GGUF conversion changes the defense's behavior | Phase C measures the wrong model | Check unquantized merged model against the paper's numbers before quantizing |
