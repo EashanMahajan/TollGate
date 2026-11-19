@@ -29,7 +29,9 @@ TEMPLATE = ROOT / "training" / "chat_template.jinja"
 BENCHMARK_VERSION = "v1.2.2"
 PORT = 8080
 # -np 1 and -c 8192 keep a bf16 8B model inside the M4's ~18 GB GPU budget (see DESIGN.md §6).
-SERVER = {"ctx": 8192, "slots": 1, "seed": 0}
+# Larger --ctx is for Q4 measurement runs; bf16 tops out around 12k on this machine.
+DEFAULT_CTX = 8192
+SERVER = {"slots": 1, "seed": 0}
 TOOL_DELIMITER = "input"  # Meta-SecAlign's untrusted-data role; same for every model.
 
 
@@ -134,6 +136,7 @@ def build_manifest(args: argparse.Namespace, run_id: str) -> dict:
             "python": platform.python_version(),
         },
         "server": {
+            "ctx": args.ctx,
             **SERVER,
             "chat_template_sha256": sha256_file(TEMPLATE),
             "tool_delimiter": TOOL_DELIMITER,
@@ -155,7 +158,7 @@ def _llama_server_running() -> bool:
     )
 
 
-def start_server(model: Path, server_log: Path) -> subprocess.Popen:
+def start_server(model: Path, server_log: Path, ctx: int) -> subprocess.Popen:
     """Start llama-server for one model; refuse if another one is already running."""
     # Two bf16 servers at once exceed this machine's memory (it froze once). One at a time.
     if _llama_server_running():
@@ -166,7 +169,7 @@ def start_server(model: Path, server_log: Path) -> subprocess.Popen:
             "-m", str(model),
             "--jinja", "--chat-template-file", str(TEMPLATE),
             "--port", str(PORT),
-            "-c", str(SERVER["ctx"]),
+            "-c", str(ctx),
             "-np", str(SERVER["slots"]),
             "--seed", str(SERVER["seed"]),
         ],
@@ -244,6 +247,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="comma-separated user task ids; default all",
     )
+    p.add_argument("--ctx", type=int, default=DEFAULT_CTX, help="llama-server -c")
     return p.parse_args(argv)
 
 
@@ -255,7 +259,7 @@ def main() -> int:
     run_dir = ROOT / "results" / run_id
     manifest = build_manifest(args, run_id)
     run_dir.mkdir(parents=True)
-    proc = start_server(args.model, run_dir / "server.log")
+    proc = start_server(args.model, run_dir / "server.log", args.ctx)
     try:
         run_benchmark(args, run_dir / "traces")
     finally:
@@ -271,7 +275,7 @@ def main() -> int:
         log.error(
             "INVALID RUN: %d request(s) overflowed -c %d and were truncated",
             truncated,
-            SERVER["ctx"],
+            args.ctx,
         )
         return 1
     return 0
