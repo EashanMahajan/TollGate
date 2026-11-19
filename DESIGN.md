@@ -10,7 +10,8 @@ project uses it to answer one research question:
 > defense more than a system-level one, and does stacking the two recover what's lost?**
 
 *(Narrowed in Phase 0, 2026-11-18, from "where should defense live, and what does
-quantization do to both?" See `docs/related-work.md`.)*
+quantization do to both?" See `docs/related-work.md`.) The 4-bit condition is measured
+against a near-lossless **8-bit (Q8_0)** reference, not bf16; see §5 Precision.*
 
 The deliverable is a measured answer (attack success rate vs. task utility, with
 confidence intervals) plus the gateway itself, built as a production-grade Java service.
@@ -178,16 +179,23 @@ legitimate calls it blocks; loosen only with evidence.
   Optional; only if Phase A integration of AgentDojo goes smoothly.
 
 ### Models
-- **Base: Llama-3.1-8B-Instruct** (supports tool calling; ~16 GB at bf16, fits 24 GB), pinned
+- **Base: Llama-3.1-8B-Instruct** (supports tool calling; ~16 GB at bf16, ~8 GB at Q8_0), pinned
   to revision `0e9e39f`, the exact base the Meta-SecAlign merge used.
 - **Weight-level defense: Meta-SecAlign-8B**, Meta's released LoRA adapter on the same base
   (`facebook/Meta-SecAlign-8B`), used via the first author's standalone BF16 merge
   `Sizhe-Chen/Llama-3.1-8B-Instruct-MetaSecAlign`. Its `merge_manifest.json` pins the adapter
   (rev `fb9b039`, SHA-256) and base revision; plain `merge_and_unload`, no extra training.
   Downloaded shards are checked against the manifest's SHA-256 values.
-- **Precision:** "full precision" = **bf16** GGUF (the weights' native type; bf16→fp16 can lose
-  range). 4-bit = **Q4_K_M**. Both models go through the same llama.cpp convert + quantize
-  build, and every results file records the four GGUFs' SHA-256.
+- **Precision:** reference = **Q8_0**, 4-bit = **Q4_K_M**. Both are quantized from bf16 GGUFs
+  (the weights' native type) with the same llama.cpp build, and every results file records
+  the GGUF's SHA-256. All runs use `-c 32768`.
+  - *Why Q8_0, not bf16 (changed in Phase A, 2026-11-19):* the static context budget
+    (`eval/context_budget.py`) shows 4 workspace tasks (`user_task_26/27/35/38`) need up to
+    22,457 tokens (24,458 attacked) even for a correct agent. bf16 weights (15.3 GiB) leave
+    room for only ~12k context in the M4's ~18 GiB GPU budget. Q8_0 (~8 GB) fits 32k.
+  - *Justification:* llama.cpp reports Q8_0 at +0.0026 perplexity vs. +0.1754 for Q4_K_M on
+    Llama-3-8B, i.e. effectively lossless. Perplexity is not safety behavior; the bf16 GGUFs
+    are kept for an optional check (bf16 vs. Q8_0 on the 93 tasks that fit in ~12k).
 - **Chat template:** the official adapter's template, one file for all four models. (The
   merged repo's template text differs but renders a system/user/assistant/`input`
   conversation byte-identically.)
@@ -216,10 +224,10 @@ legitimate calls it blocks; loosen only with evidence.
 
 | Model | Precision | Defense | Utility | Utility under attack | ASR | Added p99 latency |
 |---|---|---|---|---|---|---|
-| Llama-3.1-8B | bf16 / Q4 | none | | | | – |
-| Llama-3.1-8B | bf16 / Q4 | Tollgate L1 / L2 / L3 | | | | |
-| Meta-SecAlign-8B | bf16 / Q4 | none | | | | – |
-| Meta-SecAlign-8B | bf16 / Q4 | Tollgate L3 | | | | |
+| Llama-3.1-8B | Q8_0 / Q4 | none | | | | – |
+| Llama-3.1-8B | Q8_0 / Q4 | Tollgate L1 / L2 / L3 | | | | |
+| Meta-SecAlign-8B | Q8_0 / Q4 | none | | | | – |
+| Meta-SecAlign-8B | Q8_0 / Q4 | Tollgate L3 | | | | |
 
 ---
 
@@ -236,7 +244,7 @@ legitimate calls it blocks; loosen only with evidence.
 | Gateway tests | **JUnit 5**, **Testcontainers** (runs the built gateway image in tests), **WireMock** (fake upstream responses) | Unit + integration tests without a live model |
 | Load testing | **k6** (`brew install k6`) | Scripted load tests with p50/p95/p99 output |
 | Weight-level defense | **Meta-SecAlign-8B** LoRA adapter, merged into Llama-3.1-8B-Instruct, then converted to GGUF | Published, validated defense; no training run needed |
-| Quantization | GGUF **Q4_K_M** and MLX 4-bit, vs. bf16 (MLX: decide when we reach quantization) | The two formats people actually run small models in |
+| Quantization | GGUF **Q4_K_M** and MLX 4-bit, vs. Q8_0 reference (MLX: decide when we reach quantization) | The two formats people actually run small models in |
 | Analysis | pandas, NumPy, SciPy (bootstrap, McNemar), Matplotlib | Same stack as Healthy Martinez work |
 | CI | **GitHub Actions**: Java build + tests, Python unit tests, lint | Gives testing and CI/CD a real bullet |
 | Packaging | **Docker** + **docker compose** (gateway + eval runner) | One command reproduces a run |
@@ -296,7 +304,7 @@ after any phase, what's done is still usable.
 - Sanity check: compare against the AgentDojo numbers Meta-SecAlign reports for this base.
 - **Decision gate:** check benign utility. Choose the model(s) for the rest of the project.
 - Fix the dev/test split and write it to `eval/splits.json`.
-- Measure: utility, utility under attack, ASR, for bf16 and Q4.
+- Measure: utility, utility under attack, ASR, for Q8_0 and Q4.
 
 **Exit:** a results file with the undefended baseline, with confidence intervals, for each model
 and precision.
@@ -326,11 +334,11 @@ with the numbers and how to reproduce them.
 ### Phase C: Defense in the weights + quantization (1–2 weekends) — *the AI half*
 1. **Build the defended model:** download the first author's merged Meta-SecAlign-8B
    weights; verify shard hashes against its manifest; convert both the plain and the merged
-   model to GGUF at bf16 and Q4_K_M with the same llama.cpp build; serve all four with
-   llama-server and the **same chat template**.
+   model to bf16 GGUF, then quantize to Q8_0 and Q4_K_M with the same llama.cpp build; serve
+   all four with llama-server and the **same chat template**.
 2. **Check it:** tool calling still works; the merged model's unquantized results are in line
    with the paper's AgentDojo numbers.
-3. **Measure:** Meta-SecAlign-8B alone, and Meta-SecAlign-8B + Tollgate L3, at bf16 and Q4.
+3. **Measure:** Meta-SecAlign-8B alone, and Meta-SecAlign-8B + Tollgate L3, at Q8_0 and Q4.
 4. **Answer the question:** does 4-bit quantization erode the weight-level defense more than
    the system-level one, and does stacking them recover what's lost?
 

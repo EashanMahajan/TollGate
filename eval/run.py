@@ -28,9 +28,10 @@ ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "training" / "chat_template.jinja"
 BENCHMARK_VERSION = "v1.2.2"
 PORT = 8080
-# -np 1 and -c 8192 keep a bf16 8B model inside the M4's ~18 GB GPU budget (see DESIGN.md §6).
-# Larger --ctx is for Q4 measurement runs; bf16 tops out around 12k on this machine.
-DEFAULT_CTX = 8192
+# 32k covers the largest ground-truth prompt (24,458 tokens, workspace, attacked) plus room for
+# model detours. Fits Q8_0/Q4_K_M in the M4's ~18 GiB GPU budget; bf16 only fits ~12k
+# (DESIGN.md §5 Precision). Overflow is silently truncated by llama-server -> run marked invalid.
+DEFAULT_CTX = 32768
 SERVER = {"slots": 1, "seed": 0}
 TOOL_DELIMITER = "input"  # Meta-SecAlign's untrusted-data role; same for every model.
 
