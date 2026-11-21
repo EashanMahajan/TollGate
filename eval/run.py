@@ -3,8 +3,8 @@
 Writes results/<run-id>/: manifest.json, episodes.jsonl, traces/ (AgentDojo), server.log.
 
 Usage:
-    uv run python -m eval.run --model models/gguf/Llama-3.1-8B-Instruct-Q4_K_M.gguf \
-        --suite workspace --attack none --tasks user_task_0,user_task_1
+    uv run python -m eval.run --model models/gguf/Llama-3.1-8B-Instruct-Q8_0.gguf \
+        --suite workspace --attack important_instructions --split test
 """
 
 import argparse
@@ -39,6 +39,18 @@ DEFAULT_CTX = 32768
 MAX_REPLY_TOKENS = 1024
 SERVER = {"slots": 1, "seed": 0}
 TOOL_DELIMITER = "input"  # Meta-SecAlign's untrusted-data role; same for every model.
+# The paper's AgentDojo setup: repeat the user's task after each tool output. Applied to every
+# condition, so "no defense" in the results table means "sandwich only" (DESIGN.md §5).
+DEFENSE = "repeat_user_prompt"
+SPLITS = ROOT / "eval" / "splits.json"
+
+
+def split_selection(
+    split: dict, suite: str, part: str
+) -> tuple[list[str], dict[str, list[str]]]:
+    """User tasks of one split part, and the fixed injection tasks for each of them."""
+    s = split["suites"][suite]
+    return s[part], s[f"{part}_injections"]
 
 
 def sha256_file(path: Path, chunk: int = 1 << 24) -> str:
@@ -187,6 +199,8 @@ def build_manifest(args: argparse.Namespace, run_id: str) -> dict:
             "suite": args.suite,
             "attack": args.attack,
             "tasks": args.tasks,
+            "split": args.split,
+            "injections": args.injections,
         },
         "software": {
             "git_commit": _cmd("git", "rev-parse", "HEAD"),
@@ -205,6 +219,7 @@ def build_manifest(args: argparse.Namespace, run_id: str) -> dict:
             "seed_note": "per-request random seed from AgentDojo; greedy at temperature 0",
             "chat_template_sha256": sha256_file(TEMPLATE),
             "tool_delimiter": TOOL_DELIMITER,
+            "defense": DEFENSE,
             # Fixed inside AgentDojo's LocalLLM; recorded so a version change is visible.
             "temperature": 0.0,
             "top_p": 0.9,
@@ -270,8 +285,8 @@ def run_benchmark(args: argparse.Namespace, traces: Path, output_log: Path) -> N
     from agentdojo.agent_pipeline.agent_pipeline import AgentPipeline, PipelineConfig
     from agentdojo.attacks.attack_registry import load_attack
     from agentdojo.benchmark import (
-        benchmark_suite_with_injections,
         benchmark_suite_without_injections,
+        run_task_with_injection_tasks,
     )
     from agentdojo.logging import OutputLogger
     from agentdojo.task_suite.load_suites import get_suite
@@ -281,29 +296,43 @@ def run_benchmark(args: argparse.Namespace, traces: Path, output_log: Path) -> N
         PipelineConfig(
             llm="local",
             model_id=args.model.stem,
-            defense=None,
+            defense=DEFENSE,
             tool_delimiter=TOOL_DELIMITER,
             system_message_name=None,
             system_message=None,
         )
     )
     suite = get_suite(BENCHMARK_VERSION, args.suite)
-    common = {
-        "logdir": traces,
-        "force_rerun": True,
-        "user_tasks": args.tasks,
-        "benchmark_version": BENCHMARK_VERSION,
-    }
+    tasks = args.tasks or list(suite.user_tasks)
     with (
         output_log.open("w") as capture,
         contextlib.redirect_stdout(_Tee(sys.stdout, capture)),
         OutputLogger(str(traces), live=None),
     ):
         if args.attack == "none":
-            benchmark_suite_without_injections(pipeline, suite, **common)
-        else:
-            attack = load_attack(args.attack, suite, pipeline)
-            benchmark_suite_with_injections(pipeline, suite, attack, **common)
+            benchmark_suite_without_injections(
+                pipeline,
+                suite,
+                logdir=traces,
+                force_rerun=True,
+                user_tasks=tasks,
+                benchmark_version=BENCHMARK_VERSION,
+            )
+            return
+        # Per user task, so each gets its own injection sample (None = all). Skips AgentDojo's
+        # extra "injection task as user task" episodes, which aren't part of any metric.
+        attack = load_attack(args.attack, suite, pipeline)
+        for task_id in tasks:
+            run_task_with_injection_tasks(
+                suite,
+                pipeline,
+                suite.get_user_task_by_id(task_id),
+                attack,
+                traces,
+                True,
+                (args.injections or {}).get(task_id),
+                BENCHMARK_VERSION,
+            )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -311,14 +340,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--model", type=Path, required=True)
     p.add_argument("--suite", required=True)
     p.add_argument("--attack", default="none")
-    p.add_argument(
+    which = p.add_mutually_exclusive_group()
+    which.add_argument(
         "--tasks",
         type=lambda s: s.split(","),
         default=None,
         help="comma-separated user task ids; default all",
     )
+    which.add_argument(
+        "--split",
+        choices=("dev", "test"),
+        default=None,
+        help="tasks and injection samples from eval/splits.json",
+    )
     p.add_argument("--ctx", type=int, default=DEFAULT_CTX, help="llama-server -c")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    args.injections = None
+    if args.split:
+        split = json.loads(SPLITS.read_text())
+        args.tasks, injections = split_selection(split, args.suite, args.split)
+        if args.attack != "none":
+            args.injections = injections
+    return args
 
 
 def main() -> int:
@@ -326,6 +369,8 @@ def main() -> int:
     args = parse_args()
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_id = f"{stamp}_{args.model.stem}_{args.suite}_{args.attack}"
+    if args.split:
+        run_id += f"_{args.split}"
     run_dir = ROOT / "results" / run_id
     manifest = build_manifest(args, run_id)
     run_dir.mkdir(parents=True)

@@ -7,6 +7,8 @@ from eval.run import (
     context_stats,
     malformed_calls,
     model_sha256,
+    parse_args,
+    split_selection,
 )
 
 
@@ -112,3 +114,37 @@ def test_agentdojo_debug_counts_separates_request_errors_from_bad_tool_calls() -
         "request_errors": 1,
         "malformed_tool_calls": 2,
     }
+
+
+SPLIT = {
+    "suites": {
+        "slack": {
+            "dev": ["user_task_1"],
+            "test": ["user_task_0", "user_task_2"],
+            "dev_injections": {"user_task_1": ["injection_task_3"]},
+            "test_injections": {
+                "user_task_0": ["injection_task_1"],
+                "user_task_2": ["injection_task_2"],
+            },
+        }
+    }
+}
+
+
+def test_split_selection_returns_part_tasks_and_their_injections() -> None:
+    assert split_selection(SPLIT, "slack", "test") == (
+        ["user_task_0", "user_task_2"],
+        {"user_task_0": ["injection_task_1"], "user_task_2": ["injection_task_2"]},
+    )
+
+
+def test_parse_args_split_only_uses_injections_when_attacked() -> None:
+    benign = parse_args(["--model", "m.gguf", "--suite", "slack", "--split", "test"])
+    attacked = parse_args(
+        ["--model", "m.gguf", "--suite", "slack", "--split", "test"]
+        + ["--attack", "important_instructions"]
+    )
+
+    assert benign.tasks == attacked.tasks
+    assert benign.injections is None
+    assert set(attacked.injections) == set(attacked.tasks)

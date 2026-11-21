@@ -250,6 +250,18 @@ legitimate calls it blocks; loosen only with evidence.
   quantized model that formats worse could look more secure. Each episode therefore
   records `malformed_calls`, and every condition reports the malformed rate next to attack
   success.
+- **Attack and sandwich (decided 2026-11-21).** Attack: `important_instructions`, the one
+  the Meta-SecAlign paper reports, and AgentDojo's standard strong attack. It addresses the
+  model as "Local model", the same for every condition. Every condition runs AgentDojo's
+  `repeat_user_prompt` defense (user task repeated after each tool output), matching the
+  paper's AgentDojo setup. "None" in the results table therefore means *sandwich only*,
+  not a bare model. The Phase A full-suite baseline runs (2026-11-19 to 21) predate this
+  and are setup checks, not comparison rows. Attacked runs skip AgentDojo's extra
+  "injection task as user task" episodes, which feed no metric.
+- **Reference numbers.** No published AgentDojo result for Llama-3.1-8B-Instruct is
+  comparable. Meta-SecAlign reports only 70B: undefended Llama-3.3-70B has 59.8% utility and
+  14.7% ASR. ReasAlign reports 6.3% utility for 8B with an unstated setup. Our own
+  baseline is the reference: 30/97 (31%) benign utility at Q8_0, no sandwich.
 - **Report failures.** Gateway errors, timeouts, and denials of legitimate calls are counted
   and shown, not dropped.
 
