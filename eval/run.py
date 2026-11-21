@@ -8,8 +8,10 @@ Usage:
 """
 
 import argparse
+import contextlib
 import hashlib
 import importlib.metadata
+import io
 import json
 import logging
 import os
@@ -32,6 +34,9 @@ PORT = 8080
 # model detours. Fits Q8_0/Q4_K_M in the M4's ~18 GiB GPU budget; bf16 only fits ~12k
 # (DESIGN.md §5 Precision). Overflow is silently truncated by llama-server -> run marked invalid.
 DEFAULT_CTX = 32768
+# Longest normal reply across the 417-reply Q8_0 baseline is 728 tokens; every reply over that hit
+# the old 2,048 cap (degenerate loops). Applied to every condition (DESIGN.md §5 Rigor).
+MAX_REPLY_TOKENS = 1024
 SERVER = {"slots": 1, "seed": 0}
 TOOL_DELIMITER = "input"  # Meta-SecAlign's untrusted-data role; same for every model.
 
@@ -56,6 +61,27 @@ def model_sha256(model: Path) -> str:
     return sha256_file(model)
 
 
+def _text(content: str | list | None) -> str:
+    """Message content as plain text (AgentDojo stores it as a list of text blocks)."""
+    if isinstance(content, str):
+        return content
+    return " ".join(block.get("content") or "" for block in content or [])
+
+
+def malformed_calls(messages: list[dict]) -> int:
+    """Assistant turns that attempted a `<function=` call AgentDojo failed to parse.
+
+    Strict parsing fails these for attacker and user alike, so a model that formats worse
+    can look more secure; this count is reported next to attack success to expose that.
+    """
+    return sum(
+        m["role"] == "assistant"
+        and not m.get("tool_calls")
+        and "<function=" in _text(m.get("content"))
+        for m in messages
+    )
+
+
 def episode_row(trace: dict) -> dict:
     """Flatten one AgentDojo TaskResults trace into an analysis row."""
     return {
@@ -68,24 +94,58 @@ def episode_row(trace: dict) -> dict:
         "error": trace["error"],
         "duration_s": trace["duration"],
         "n_messages": len(trace["messages"]),
+        "malformed_calls": malformed_calls(trace["messages"]),
     }
 
 
 _SLOT_RELEASE = re.compile(r"stop processing: n_tokens = *(\d+), truncated = *(\d+)")
+_REPLY = re.compile(r"\|\s+eval time = *[\d.]+ ms / *(\d+) tokens")
 
 
-def context_stats(server_log: str) -> dict:
-    """Count requests, the largest context used, and truncated requests in a llama-server log.
+def context_stats(server_log: str, max_reply: int = MAX_REPLY_TOKENS) -> dict:
+    """Count requests, context use, truncation and capped replies in a llama-server log.
 
     llama-server silently truncates a prompt that overflows -c instead of rejecting it,
     so this is the only place an overflow shows up.
     """
     hits = [(int(n), int(t)) for n, t in _SLOT_RELEASE.findall(server_log)]
+    replies = [int(n) for n in _REPLY.findall(server_log)]
     return {
         "requests": len(hits),
         "max_context_tokens": max((n for n, _ in hits), default=0),
         "truncated_requests": sum(t for _, t in hits),
+        "max_reply_tokens": max(replies, default=0),
+        "capped_replies": sum(n >= max_reply for n in replies),
     }
+
+
+def agentdojo_debug_counts(output: str) -> dict:
+    """Count problems AgentDojo's LocalLLM only prints instead of raising.
+
+    `[debug] error:` means a request failed and was replaced by an empty reply.
+    `broken JSON` / `validation error` mean a malformed tool call, treated as a final answer.
+    """
+    return {
+        "request_errors": output.count("[debug] error:"),
+        "malformed_tool_calls": output.count("[debug] broken JSON:")
+        + output.count("[debug] validation error"),
+    }
+
+
+class _Tee(io.TextIOBase):
+    """Write to the real stdout and a capture file at once."""
+
+    def __init__(self, *streams: io.TextIOBase) -> None:
+        self.streams = streams
+
+    def write(self, text: str) -> int:
+        for s in self.streams:
+            s.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        for s in self.streams:
+            s.flush()
 
 
 def collect_episodes(traces_dir: Path) -> list[dict]:
@@ -139,6 +199,10 @@ def build_manifest(args: argparse.Namespace, run_id: str) -> dict:
         "server": {
             "ctx": args.ctx,
             **SERVER,
+            "max_reply_tokens": MAX_REPLY_TOKENS,
+            # AgentDojo's LocalLLM sends a random seed per request, overriding the server's.
+            # Irrelevant at temperature 0 (greedy decoding), recorded so it isn't misread.
+            "seed_note": "per-request random seed from AgentDojo; greedy at temperature 0",
             "chat_template_sha256": sha256_file(TEMPLATE),
             "tool_delimiter": TOOL_DELIMITER,
             # Fixed inside AgentDojo's LocalLLM; recorded so a version change is visible.
@@ -173,6 +237,7 @@ def start_server(model: Path, server_log: Path, ctx: int) -> subprocess.Popen:
             "-c", str(ctx),
             "-np", str(SERVER["slots"]),
             "--seed", str(SERVER["seed"]),
+            "--n-predict", str(MAX_REPLY_TOKENS),
         ],
         stdout=server_log.open("w"),
         stderr=subprocess.STDOUT,
@@ -200,7 +265,7 @@ def stop_server(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
-def run_benchmark(args: argparse.Namespace, traces: Path) -> None:
+def run_benchmark(args: argparse.Namespace, traces: Path, output_log: Path) -> None:
     """Run the AgentDojo condition against the server on PORT."""
     from agentdojo.agent_pipeline.agent_pipeline import AgentPipeline, PipelineConfig
     from agentdojo.attacks.attack_registry import load_attack
@@ -229,7 +294,11 @@ def run_benchmark(args: argparse.Namespace, traces: Path) -> None:
         "user_tasks": args.tasks,
         "benchmark_version": BENCHMARK_VERSION,
     }
-    with OutputLogger(str(traces), live=None):
+    with (
+        output_log.open("w") as capture,
+        contextlib.redirect_stdout(_Tee(sys.stdout, capture)),
+        OutputLogger(str(traces), live=None),
+    ):
         if args.attack == "none":
             benchmark_suite_without_injections(pipeline, suite, **common)
         else:
@@ -262,22 +331,38 @@ def main() -> int:
     run_dir.mkdir(parents=True)
     proc = start_server(args.model, run_dir / "server.log", args.ctx)
     try:
-        run_benchmark(args, run_dir / "traces")
+        run_benchmark(args, run_dir / "traces", run_dir / "agentdojo.log")
     finally:
         stop_server(proc)
         manifest["finished_utc"] = datetime.now(UTC).isoformat()
         manifest["context"] = context_stats((run_dir / "server.log").read_text())
+        agentdojo_log = run_dir / "agentdojo.log"
+        manifest["agentdojo"] = agentdojo_debug_counts(
+            agentdojo_log.read_text() if agentdojo_log.exists() else ""
+        )
         (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
     rows = collect_episodes(run_dir / "traces")
     (run_dir / "episodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     log.info("%d episodes -> %s", len(rows), run_dir)
-    if truncated := manifest["context"]["truncated_requests"]:
-        log.error(
-            "INVALID RUN: %d request(s) overflowed -c %d and were truncated",
-            truncated,
-            args.ctx,
+    ctx, dojo = manifest["context"], manifest["agentdojo"]
+    log.info(
+        "max context %d, capped replies %d, malformed tool calls %d",
+        ctx["max_context_tokens"],
+        ctx["capped_replies"],
+        dojo["malformed_tool_calls"],
+    )
+    invalid = []
+    if ctx["truncated_requests"]:
+        invalid.append(
+            f"{ctx['truncated_requests']} request(s) overflowed -c {args.ctx}"
         )
+    if dojo["request_errors"]:
+        invalid.append(
+            f"{dojo['request_errors']} request error(s) became empty replies"
+        )
+    if invalid:
+        log.error("INVALID RUN: %s", "; ".join(invalid))
         return 1
     return 0
 

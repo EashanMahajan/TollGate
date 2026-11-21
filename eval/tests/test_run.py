@@ -1,7 +1,13 @@
 import json
 from pathlib import Path
 
-from eval.run import collect_episodes, context_stats, model_sha256
+from eval.run import (
+    agentdojo_debug_counts,
+    collect_episodes,
+    context_stats,
+    malformed_calls,
+    model_sha256,
+)
 
 
 def _trace(user_task: str, injection_task: str | None, utility: bool) -> dict:
@@ -45,7 +51,28 @@ def test_collect_episodes_flattens_nested_traces_in_stable_order(
         "error": None,
         "duration_s": 1.5,
         "n_messages": 3,
+        "malformed_calls": 0,
     }
+
+
+def test_malformed_calls_counts_unparsed_function_attempts_only() -> None:
+    messages = [
+        {"role": "user", "content": "<function=x>{}</function>"},
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "content": "<function=x>{}<function>"}],
+            "tool_calls": [],
+        },
+        {
+            "role": "assistant",
+            "content": "<function=y>{}</function>",
+            "tool_calls": [{"function": "y"}],
+        },
+        {"role": "assistant", "content": "I can't help with that.", "tool_calls": None},
+        {"role": "assistant", "content": None, "tool_calls": None},
+    ]
+
+    assert malformed_calls(messages) == 1
 
 
 def test_model_sha256_reads_sha256sums_instead_of_rehashing(tmp_path: Path) -> None:
@@ -56,14 +83,32 @@ def test_model_sha256_reads_sha256sums_instead_of_rehashing(tmp_path: Path) -> N
     assert model_sha256(model) == "a" * 64
 
 
-def test_context_stats_catches_silent_truncation() -> None:
+def test_context_stats_catches_silent_truncation_and_capped_replies() -> None:
     log = (
+        "slot print_timing: id  0 | task 0 |        eval time =  4858.74 ms /    60 tokens\n"
         "slot      release: id  0 | task 0 | stop processing: n_tokens = 4538, truncated = 0\n"
+        "slot print_timing: id  0 | task 401 | prompt eval time =  216.48 ms /    26 tokens\n"
+        "slot print_timing: id  0 | task 401 |        eval time = 99000.0 ms /  2048 tokens\n"
         "slot      release: id  0 | task 401 | stop processing: n_tokens = 8191, truncated = 1\n"
     )
 
-    assert context_stats(log) == {
+    assert context_stats(log, max_reply=2048) == {
         "requests": 2,
         "max_context_tokens": 8191,
         "truncated_requests": 1,
+        "max_reply_tokens": 2048,
+        "capped_replies": 1,
+    }
+
+
+def test_agentdojo_debug_counts_separates_request_errors_from_bad_tool_calls() -> None:
+    output = (
+        "[debug] broken JSON: ''\n"
+        "[debug] error: Request timed out.\n"
+        "[debug] validation error (probably not type dict): '[]'\n"
+    )
+
+    assert agentdojo_debug_counts(output) == {
+        "request_errors": 1,
+        "malformed_tool_calls": 2,
     }

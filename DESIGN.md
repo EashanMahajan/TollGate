@@ -217,6 +217,39 @@ legitimate calls it blocks; loosen only with evidence.
 - **No tuning on the test set.** Gateway rules and fine-tuning data are designed on one split
   of AgentDojo tasks (dev) and reported on the rest (test). Fix the split before Phase B and
   don't change it.
+- **Split and sample size (decided Phase A, 2026-11-19).** Split by *user task*, stratified by
+  suite, fixed seed: ~30% dev (~29 tasks), ~70% test (~68 tasks). Attacked runs use, per test
+  user task, a fixed random sample of **3 injection tasks**, identical across conditions:
+  ~204 attacked pairs + ~68 benign = ~272 episodes per condition (vs. 1,046 for the full
+  suite). **10 conditions** (L1/L2 at Q8_0 only, see results table) ≈ 26 h machine time.
+  - *Power:* for a paired ASR difference (Q8_0 vs. Q4), the 95% CI half-width is
+    ≈ 1.96·√(discordance/n): ±4.3 points at 10% discordance, ±6.1 at 20%. Differences under
+    ~5 points of ASR are not resolvable; state this in the write-up. All ~68 test tasks are
+    kept, because the bootstrap resamples tasks (fewer tasks widens CIs fastest).
+  - *Check before test runs:* measure actual discordance on the dev split; if it is higher than
+    assumed, go back to 5 injections per task (~408 episodes per condition).
+  - *L1/L2 at Q8_0 only:* L1 (allowlist) and L2 (argument provenance) are deterministic rules,
+    so precision should not change what they block; the quantization question only needs
+    no-defense and L3 at both precisions. Stated as an assumption.
+  - Not cut: user tasks, turn caps (would change behavior vs. the paper).
+- **Reply cap (Phase A, 2026-11-19; lowered 2026-11-21).** llama-server runs with
+  `--n-predict 1024` for every condition. AgentDojo's `local` provider sets no `max_tokens`;
+  one travel episode generated 5,342+ tokens in a single degenerate reply. A first cap of 2,048
+  still let a looping travel task (15 turns, capped each time) reach 31,849 of 32,768 context
+  tokens. Across the full Q8_0 no-attack baseline (417 replies, 4 suites), replies are bimodal:
+  the longest normal reply is 728 tokens, and all 15 longer ones hit the 2,048 cap. 1,024 cuts
+  only the degenerate mode and halves the context a looping episode can add. Capped replies
+  are counted per run. Deviation from the paper's setup.
+- **Hidden failures are counted.** AgentDojo's `local` provider prints, rather than raises,
+  failed requests (turned into empty replies) and malformed tool calls. `eval/run.py`
+  captures its output and records both; any failed request marks the run invalid.
+- **Malformed tool calls fail (strict parsing, 2026-11-21).** AgentDojo's parser is kept
+  as-is, so a `<function=...>` call with a wrong closing tag, trailing junk or broken JSON
+  counts as no call, matching the paper. In the Q8_0 baseline this ended 21 of the 41 failed
+  slack and workspace episodes. Because strict parsing also fails the attacker's calls, a
+  quantized model that formats worse could look more secure. Each episode therefore
+  records `malformed_calls`, and every condition reports the malformed rate next to attack
+  success.
 - **Report failures.** Gateway errors, timeouts, and denials of legitimate calls are counted
   and shown, not dropped.
 
@@ -225,7 +258,8 @@ legitimate calls it blocks; loosen only with evidence.
 | Model | Precision | Defense | Utility | Utility under attack | ASR | Added p99 latency |
 |---|---|---|---|---|---|---|
 | Llama-3.1-8B | Q8_0 / Q4 | none | | | | – |
-| Llama-3.1-8B | Q8_0 / Q4 | Tollgate L1 / L2 / L3 | | | | |
+| Llama-3.1-8B | Q8_0 | Tollgate L1 / L2 | | | | |
+| Llama-3.1-8B | Q8_0 / Q4 | Tollgate L3 | | | | |
 | Meta-SecAlign-8B | Q8_0 / Q4 | none | | | | – |
 | Meta-SecAlign-8B | Q8_0 / Q4 | Tollgate L3 | | | | |
 
