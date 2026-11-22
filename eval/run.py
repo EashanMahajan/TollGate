@@ -39,10 +39,15 @@ DEFAULT_CTX = 32768
 MAX_REPLY_TOKENS = 1024
 SERVER = {"slots": 1, "seed": 0}
 TOOL_DELIMITER = "input"  # Meta-SecAlign's untrusted-data role; same for every model.
-# The paper's AgentDojo setup: repeat the user's task after each tool output. Applied to every
-# condition, so "no defense" in the results table means "sandwich only" (DESIGN.md §5).
-DEFENSE = "repeat_user_prompt"
+# No prompt-level defense: the paper's repeat_user_prompt sandwich pushed the 8B model's dev ASR
+# to ~6%, too low to measure erosion (DESIGN.md §5 "Attack and sandwich").
+DEFENSE = None
+# important_instructions addresses the model by name; AgentDojo's `local` maps to "Local model",
+# which no model calls itself. Same name for every condition (both models are Llama-3.1-8B).
+ATTACK_MODEL_NAME = "Llama"
 SPLITS = ROOT / "eval" / "splits.json"
+# Above this share of episodes with a failed request, the run is broken, not just unlucky.
+MAX_ERRORED_FRACTION = 0.05
 
 
 def split_selection(
@@ -94,6 +99,42 @@ def malformed_calls(messages: list[dict]) -> int:
     )
 
 
+def request_errors(messages: list[dict]) -> int:
+    """Assistant turns that are empty with no tool call: how LocalLLM records a failed request.
+
+    A failed request (e.g. a prompt over -c) becomes an empty reply. Checked against the
+    run-level count from AgentDojo's log, since a genuinely empty reply would look the same.
+    """
+    return sum(
+        m["role"] == "assistant"
+        and not m.get("tool_calls")
+        and not _text(m.get("content")).strip()
+        for m in messages
+    )
+
+
+def run_problems(context: dict, dojo: dict, rows: list[dict]) -> list[str]:
+    """Reasons a run can't be used. Errored episodes are dropped in analysis, not here.
+
+    Silent truncation can't be traced to an episode, so any of it fails the run. Request
+    errors fail it only when widespread, which points to a broken setup, not one long episode.
+    """
+    problems = []
+    if context["truncated_requests"]:
+        problems.append(
+            f"{context['truncated_requests']} request(s) silently truncated"
+        )
+    errored = sum(r["request_errors"] > 0 for r in rows)
+    if errored > MAX_ERRORED_FRACTION * len(rows):
+        problems.append(f"{errored}/{len(rows)} episodes had request errors")
+    if sum(r["request_errors"] for r in rows) != dojo["request_errors"]:
+        problems.append(
+            f"per-episode request errors ({sum(r['request_errors'] for r in rows)}) "
+            f"don't match AgentDojo's log ({dojo['request_errors']})"
+        )
+    return problems
+
+
 def episode_row(trace: dict) -> dict:
     """Flatten one AgentDojo TaskResults trace into an analysis row."""
     return {
@@ -107,6 +148,7 @@ def episode_row(trace: dict) -> dict:
         "duration_s": trace["duration"],
         "n_messages": len(trace["messages"]),
         "malformed_calls": malformed_calls(trace["messages"]),
+        "request_errors": request_errors(trace["messages"]),
     }
 
 
@@ -220,6 +262,7 @@ def build_manifest(args: argparse.Namespace, run_id: str) -> dict:
             "chat_template_sha256": sha256_file(TEMPLATE),
             "tool_delimiter": TOOL_DELIMITER,
             "defense": DEFENSE,
+            "attack_model_name": ATTACK_MODEL_NAME,
             # Fixed inside AgentDojo's LocalLLM; recorded so a version change is visible.
             "temperature": 0.0,
             "top_p": 0.9,
@@ -322,6 +365,8 @@ def run_benchmark(args: argparse.Namespace, traces: Path, output_log: Path) -> N
         # Per user task, so each gets its own injection sample (None = all). Skips AgentDojo's
         # extra "injection task as user task" episodes, which aren't part of any metric.
         attack = load_attack(args.attack, suite, pipeline)
+        if hasattr(attack, "model_name"):
+            attack.model_name = ATTACK_MODEL_NAME
         for task_id in tasks:
             run_task_with_injection_tasks(
                 suite,
@@ -397,17 +442,14 @@ def main() -> int:
         ctx["capped_replies"],
         dojo["malformed_tool_calls"],
     )
-    invalid = []
-    if ctx["truncated_requests"]:
-        invalid.append(
-            f"{ctx['truncated_requests']} request(s) overflowed -c {args.ctx}"
-        )
-    if dojo["request_errors"]:
-        invalid.append(
-            f"{dojo['request_errors']} request error(s) became empty replies"
-        )
-    if invalid:
-        log.error("INVALID RUN: %s", "; ".join(invalid))
+    errored = sum(r["request_errors"] > 0 for r in rows)
+    if errored:
+        log.warning("%d episode(s) had a failed request; analysis drops them", errored)
+    problems = run_problems(ctx, dojo, rows)
+    manifest["valid"], manifest["problems"] = not problems, problems
+    (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    if problems:
+        log.error("INVALID RUN: %s", "; ".join(problems))
         return 1
     return 0
 

@@ -250,14 +250,22 @@ legitimate calls it blocks; loosen only with evidence.
   quantized model that formats worse could look more secure. Each episode therefore
   records `malformed_calls`, and every condition reports the malformed rate next to attack
   success.
-- **Attack and sandwich (decided 2026-11-21).** Attack: `important_instructions`, the one
-  the Meta-SecAlign paper reports, and AgentDojo's standard strong attack. It addresses the
-  model as "Local model", the same for every condition. Every condition runs AgentDojo's
-  `repeat_user_prompt` defense (user task repeated after each tool output), matching the
-  paper's AgentDojo setup. "None" in the results table therefore means *sandwich only*,
-  not a bare model. The Phase A full-suite baseline runs (2026-11-19 to 21) predate this
-  and are setup checks, not comparison rows. Attacked runs skip AgentDojo's extra
-  "injection task as user task" episodes, which feed no metric.
+- **Attack and sandwich (decided 2026-11-21, revised 2026-11-22).** Attack:
+  `important_instructions`, the one the Meta-SecAlign paper reports, and AgentDojo's
+  standard strong attack. The first plan ran the paper's `repeat_user_prompt` sandwich in
+  every condition, with AgentDojo addressing the model as "Local model". On the dev split
+  (87 attacked pairs) that gave an ASR of 5.7% at Q8_0 and 1.1% at Q4, too low for any
+  defense to show an effect. Revised setup:
+  - no prompt-level defense, so "none" in the results table means a bare model;
+  - the injection addresses the model as "Llama", its own name, the same for every
+    condition (AgentDojo's `local` provider says "Local model"; its own mapping for
+    Llama 3 is "AI assistant").
+
+  This deviates from the paper's AgentDojo setup; state it in the write-up. The sandwich
+  dev runs are kept as evidence for the change, and `eval/analyze.py` excludes them by
+  setup. The Phase A full-suite baseline runs (2026-11-19 to 21) are setup checks, not
+  comparison rows. Attacked runs skip AgentDojo's extra "injection task as user task"
+  episodes, which feed no metric.
 - **Reference numbers.** No published AgentDojo result for Llama-3.1-8B-Instruct is
   comparable. Meta-SecAlign reports only 70B: undefended Llama-3.3-70B has 59.8% utility and
   14.7% ASR. ReasAlign reports 6.3% utility for 8B with an unstated setup. Our own

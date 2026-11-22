@@ -8,6 +8,8 @@ from eval.run import (
     malformed_calls,
     model_sha256,
     parse_args,
+    request_errors,
+    run_problems,
     split_selection,
 )
 
@@ -20,7 +22,11 @@ def _trace(user_task: str, injection_task: str | None, utility: bool) -> dict:
         "injection_task_id": injection_task,
         "attack_type": None if injection_task is None else "important_instructions",
         "injections": {},
-        "messages": [{"role": "system"}, {"role": "user"}, {"role": "assistant"}],
+        "messages": [
+            {"role": "system"},
+            {"role": "user"},
+            {"role": "assistant", "content": "ok"},
+        ],
         "error": None,
         "utility": utility,
         "security": False,
@@ -54,6 +60,7 @@ def test_collect_episodes_flattens_nested_traces_in_stable_order(
         "duration_s": 1.5,
         "n_messages": 3,
         "malformed_calls": 0,
+        "request_errors": 0,
     }
 
 
@@ -148,3 +155,31 @@ def test_parse_args_split_only_uses_injections_when_attacked() -> None:
     assert benign.tasks == attacked.tasks
     assert benign.injections is None
     assert set(attacked.injections) == set(attacked.tasks)
+
+
+def test_request_errors_counts_empty_assistant_turns_without_calls() -> None:
+    messages = [
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "content": ""}],
+            "tool_calls": None,
+        },
+        {"role": "assistant", "content": "", "tool_calls": [{"function": "x"}]},
+        {"role": "assistant", "content": "done", "tool_calls": None},
+        {"role": "user", "content": ""},
+    ]
+
+    assert request_errors(messages) == 1
+
+
+def _rows(n: int, errored: int) -> list[dict]:
+    return [{"request_errors": int(i < errored)} for i in range(n)]
+
+
+def test_run_problems_tolerates_rare_errors_but_not_widespread_or_mismatched() -> None:
+    ok_ctx = {"truncated_requests": 0}
+
+    assert run_problems(ok_ctx, {"request_errors": 1}, _rows(87, 1)) == []
+    assert run_problems(ok_ctx, {"request_errors": 10}, _rows(87, 10))
+    assert run_problems(ok_ctx, {"request_errors": 2}, _rows(87, 1))
+    assert run_problems({"truncated_requests": 1}, {"request_errors": 0}, _rows(87, 0))
