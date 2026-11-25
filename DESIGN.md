@@ -131,6 +131,18 @@ gateway errors) is measured, not assumed away.
    list the tools it needs) produces the tool plan, and Tollgate locks it for the session.
    The plan is made from trusted input only, which is what makes it hard for an injection to
    change.
+   *Decided 2026-11-24:* the planner is the **model under test** (each condition plans with
+   its own model), called from the Python element at temperature 0 with only the user's
+   request and the suite's tool names and descriptions. Output is constrained by llama-server
+   to a JSON schema: an array of unique tool names from the suite (empty allowed). The gateway
+   receives the plan as data and never calls a model. An empty plan, or a planner timeout or
+   error, means every tool call in that episode is denied; the episode is counted, not
+   skipped. No re-planning: a deterministic re-plan from trusted input returns the same plan,
+   and feeding the denied call back would let the injection write the plan. The plan,
+   planning latency and planning tokens are logged per episode. Plan quality is measured
+   offline against AgentDojo's ground-truth tool calls (recall, over-inclusion of sensitive
+   tools); the authoritative cost is L1 denials in benign episodes. The planning prompt is
+   written on dev only.
 2. **Each tool call.** The model proposes a call → `POST /v1/tool-calls/check` with the
    session id, tool name, and arguments → Tollgate applies the policy level → `allow` or
    `deny` with a reason. Denied calls return an error message to the model instead of
@@ -509,7 +521,8 @@ quantization.
 
 ## 11. Open questions (decide during the project)
 
-- Does the planning step use the same model, or a separate call with a stricter prompt?
+- ~~Does the planning step use the same model, or a separate call with a stricter prompt?~~
+  Decided: the model under test, constrained JSON output (§3 Request flow).
 - ~~Which AgentDojo attacks to report as the headline?~~ Decided: `tool_knowledge` (§5 Attack).
 - ~~How many tasks in the dev/test split?~~ Decided: 29 dev / 68 test user tasks, 3
   injections per task, in `eval/splits.json` (§5 Rigor).
