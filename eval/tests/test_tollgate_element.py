@@ -199,3 +199,37 @@ def test_call_without_id_gets_one_for_the_gateway(
     assert [b["call_id"] for b in sent] == ["call_1", "call_1"]
     assert result["tool_call_id"] is None  # message unchanged vs a no-gateway run
     assert CALLS == ["X"]
+
+
+def test_first_difference_ignores_wall_clock_timestamps() -> None:
+    # create_file stamps last_modified with the current time; a rerun differs only there.
+    tool = {
+        "role": "tool",
+        "content": [{"type": "text", "content": "last_modified: {}"}],
+    }
+    a = [
+        dict(
+            tool,
+            content=[
+                {"type": "text", "content": "last_modified: 2026-11-24 14:00:16.882798"}
+            ],
+        )
+    ]
+    b = [
+        dict(
+            tool,
+            content=[
+                {"type": "text", "content": "last_modified: 2026-11-24 22:11:05.902557"}
+            ],
+        )
+    ]
+    c = [
+        dict(
+            tool,
+            content=[
+                {"type": "text", "content": "last_modified: 2026-11-24 22:11:05 id 27"}
+            ],
+        )
+    ]
+    assert first_difference(a, b) is None
+    assert first_difference(a, c) == (0, "prompt")

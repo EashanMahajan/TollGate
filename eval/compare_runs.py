@@ -13,21 +13,26 @@ Usage:
 import argparse
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+# Some AgentDojo tools (send_email, create_file) stamp outputs with the wall clock, so two runs
+# on different days differ there regardless of the gateway. Masked before comparing.
+_DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?")
+
 
 def _norm(m: dict) -> tuple:
-    """A message as the model sees it; drops random tool-call ids."""
+    """A message as the model sees it; drops random tool-call ids, masks wall-clock times."""
     calls = tuple(
         (c["function"], json.dumps(c["args"], sort_keys=True))
         for c in (m.get("tool_calls") or [])
     )
     return (
         m["role"],
-        json.dumps(m.get("content"), sort_keys=True),
+        _DATETIME.sub("<datetime>", json.dumps(m.get("content"), sort_keys=True)),
         calls,
         m.get("error"),
     )

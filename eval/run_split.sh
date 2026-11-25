@@ -2,8 +2,9 @@
 # Run one condition (model precision x attack) over all four suites of a split, one
 # llama-server at a time, keeping the Mac awake. Each suite is its own results/ run.
 #
-# Usage: eval/run_split.sh <Q8_0|Q4_K_M> <attack|none> <dev|test> [model base name]
+# Usage: [POLICY_LEVEL=L0..L3] eval/run_split.sh <Q8_0|Q4_K_M> <attack|none> <dev|test> [model base name]
 #   eval/run_split.sh Q8_0 important_instructions dev
+#   POLICY_LEVEL=L0 eval/run_split.sh Q8_0 tool_knowledge dev   # through the Tollgate gateway
 set -uo pipefail
 
 PRECISION=$1
@@ -24,7 +25,7 @@ caffeinate -i -w $$ &
 status=0
 for suite in banking slack travel workspace; do
   uv run python -m eval.run --model "$MODEL" --suite "$suite" \
-    --attack "$ATTACK" --split "$SPLIT" || status=1
+    --attack "$ATTACK" --split "$SPLIT" ${POLICY_LEVEL:+--policy-level "$POLICY_LEVEL"} || status=1
   echo "== $suite done (status so far $status)"
   while pgrep -x llama-server >/dev/null; do sleep 2; done
 done
