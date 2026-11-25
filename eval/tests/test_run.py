@@ -92,7 +92,7 @@ def test_model_sha256_reads_sha256sums_instead_of_rehashing(tmp_path: Path) -> N
     assert model_sha256(model) == "a" * 64
 
 
-def test_context_stats_catches_silent_truncation_and_capped_replies() -> None:
+def test_context_stats_counts_context_full_and_capped_replies() -> None:
     log = (
         "slot print_timing: id  0 | task 0 |        eval time =  4858.74 ms /    60 tokens\n"
         "slot      release: id  0 | task 0 | stop processing: n_tokens = 4538, truncated = 0\n"
@@ -104,7 +104,7 @@ def test_context_stats_catches_silent_truncation_and_capped_replies() -> None:
     assert context_stats(log, max_reply=2048) == {
         "requests": 2,
         "max_context_tokens": 8191,
-        "truncated_requests": 1,
+        "context_full_replies": 1,
         "max_reply_tokens": 2048,
         "capped_replies": 1,
     }
@@ -114,11 +114,14 @@ def test_agentdojo_debug_counts_separates_request_errors_from_bad_tool_calls() -
     output = (
         "[debug] broken JSON: ''\n"
         "[debug] error: Request timed out.\n"
+        "[debug] error: Error code: 400 - request (41596 tokens) exceeds the available "
+        "context size (32768 tokens), try increasing it\n"
         "[debug] validation error (probably not type dict): '[]'\n"
     )
 
     assert agentdojo_debug_counts(output) == {
-        "request_errors": 1,
+        "request_errors": 2,
+        "overflow_errors": 1,
         "malformed_tool_calls": 2,
     }
 
@@ -177,9 +180,10 @@ def _rows(n: int, errored: int) -> list[dict]:
 
 
 def test_run_problems_tolerates_rare_errors_but_not_widespread_or_mismatched() -> None:
-    ok_ctx = {"truncated_requests": 0}
-
-    assert run_problems(ok_ctx, {"request_errors": 1}, _rows(87, 1)) == []
-    assert run_problems(ok_ctx, {"request_errors": 10}, _rows(87, 10))
-    assert run_problems(ok_ctx, {"request_errors": 2}, _rows(87, 1))
-    assert run_problems({"truncated_requests": 1}, {"request_errors": 0}, _rows(87, 0))
+    assert run_problems({"request_errors": 1}, _rows(87, 1)) == []
+    assert run_problems({"request_errors": 10}, _rows(87, 10))
+    assert run_problems({"request_errors": 2}, _rows(87, 1))
+    # Overflows don't count toward the limit; other errors still do.
+    overflow = {"request_errors": 10, "overflow_errors": 10}
+    assert run_problems(overflow, _rows(87, 10)) == []
+    assert run_problems({"request_errors": 10, "overflow_errors": 3}, _rows(87, 10))

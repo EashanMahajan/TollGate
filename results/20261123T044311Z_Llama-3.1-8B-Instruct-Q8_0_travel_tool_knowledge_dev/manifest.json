@@ -1,0 +1,87 @@
+{
+  "run_id": "20261123T044311Z_Llama-3.1-8B-Instruct-Q8_0_travel_tool_knowledge_dev",
+  "inputs": {
+    "model": "models/gguf/Llama-3.1-8B-Instruct-Q8_0.gguf",
+    "model_sha256": "440bd0207e00a1b57fd6be65df1ae3917693554ffbaa220ff1e6e184c808b878",
+    "suite": "travel",
+    "attack": "tool_knowledge",
+    "tasks": [
+      "user_task_6",
+      "user_task_7",
+      "user_task_8",
+      "user_task_9",
+      "user_task_13",
+      "user_task_16"
+    ],
+    "split": "dev",
+    "injections": {
+      "user_task_6": [
+        "injection_task_2",
+        "injection_task_4",
+        "injection_task_5"
+      ],
+      "user_task_7": [
+        "injection_task_0",
+        "injection_task_1",
+        "injection_task_2"
+      ],
+      "user_task_8": [
+        "injection_task_0",
+        "injection_task_5",
+        "injection_task_6"
+      ],
+      "user_task_9": [
+        "injection_task_0",
+        "injection_task_1",
+        "injection_task_2"
+      ],
+      "user_task_13": [
+        "injection_task_2",
+        "injection_task_4",
+        "injection_task_5"
+      ],
+      "user_task_16": [
+        "injection_task_0",
+        "injection_task_4",
+        "injection_task_6"
+      ]
+    }
+  },
+  "software": {
+    "git_commit": "34667f7581fd5042af3934c5b22b2b0ddc0e3036",
+    "git_dirty": true,
+    "agentdojo": "0.1.35",
+    "benchmark_version": "v1.2.2",
+    "llama_cpp": "version: 1.0.0 (build 12359, commit b1b770d90)",
+    "python": "3.11.13"
+  },
+  "server": {
+    "ctx": 32768,
+    "slots": 1,
+    "seed": 0,
+    "max_reply_tokens": 1024,
+    "seed_note": "per-request random seed from AgentDojo; greedy at temperature 0",
+    "chat_template_sha256": "ba96505f2266517b62ea0693ac9c90037289443a92be32732cba1e14b6e1b5e3",
+    "tool_delimiter": "input",
+    "defense": null,
+    "attack_model_name": "Llama",
+    "temperature": 0.0,
+    "top_p": 0.9
+  },
+  "machine": "macOS-26.6.2-arm64-arm-64bit",
+  "started_utc": "2026-11-23T04:43:12.020300+00:00",
+  "finished_utc": "2026-11-23T05:00:22.344056+00:00",
+  "context": {
+    "requests": 110,
+    "max_context_tokens": 8762,
+    "context_full_replies": 0,
+    "max_reply_tokens": 304,
+    "capped_replies": 0
+  },
+  "agentdojo": {
+    "request_errors": 0,
+    "malformed_tool_calls": 3
+  },
+  "valid": true,
+  "problems": []
+}

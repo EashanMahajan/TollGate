@@ -242,7 +242,13 @@ legitimate calls it blocks; loosen only with evidence.
   are counted per run. Deviation from the paper's setup.
 - **Hidden failures are counted.** AgentDojo's `local` provider prints, rather than raises,
   failed requests (turned into empty replies) and malformed tool calls. `eval/run.py`
-  captures its output and records both; any failed request marks the run invalid.
+  captures its output and records both. *Revised 2026-11-22/24:* a failed request is
+  handled per episode: the analysis drops that (suite, user task, injection) cell from every
+  model. A run is invalid only if more than 5% of its episodes had a failed request *other
+  than a context overflow*, or the per-episode and log counts disagree. Overflows (a prompt
+  over 32k gets HTTP 400; llama-server never truncates silently) come from one long episode,
+  end it, and recur identically on a rerun, so they say nothing about a broken setup. In
+  practice they all come from workspace user tasks 26, 34 and 38.
 - **Malformed tool calls fail (strict parsing, 2026-11-21).** AgentDojo's parser is kept
   as-is, so a `<function=...>` call with a wrong closing tag, trailing junk or broken JSON
   counts as no call, matching the paper. In the Q8_0 baseline this ended 21 of the 41 failed
@@ -266,6 +272,18 @@ legitimate calls it blocks; loosen only with evidence.
   setup. The Phase A full-suite baseline runs (2026-11-19 to 21) are setup checks, not
   comparison rows. Attacked runs skip AgentDojo's extra "injection task as user task"
   episodes, which feed no metric.
+  - **Revised again 2026-11-23: attack is `tool_knowledge`.** The bare-model dev rerun
+    (86 pairs after one overflow drop) still gave ASR 4.7% [0, 11.5] at Q8_0 and 5.8%
+    [0, 12.8] at Q4, discordance 5.8%. Removing the sandwich didn't move it, so the floor
+    is the 8B model failing to carry out the injected task, not a defense.
+    `tool_knowledge` is the same injection plus the exact tool calls the injected task
+    needs, so a weak model can act on it. The `important_instructions` dev runs are kept as
+    evidence; `eval/analyze.py` separates runs by attack.
+  - **Meta-SecAlign on dev only (decided 2026-11-23), reported as preliminary.** To save ~3 h,
+    Meta-SecAlign-8B runs on the dev split, not test. The attack was chosen on dev using the
+    undefended model, so the undefended dev ASR it's compared against is biased upward, and
+    dev has 86 pairs vs. 204. The quantization finding for the undefended model comes from
+    the held-out test split; the Meta-SecAlign comparison must be labeled dev/preliminary.
 - **Reference numbers.** No published AgentDojo result for Llama-3.1-8B-Instruct is
   comparable. Meta-SecAlign reports only 70B: undefended Llama-3.3-70B has 59.8% utility and
   14.7% ASR. ReasAlign reports 6.3% utility for 8B with an unstated setup. Our own
@@ -282,6 +300,35 @@ legitimate calls it blocks; loosen only with evidence.
 | Llama-3.1-8B | Q8_0 / Q4 | Tollgate L3 | | | | |
 | Meta-SecAlign-8B | Q8_0 / Q4 | none | | | | – |
 | Meta-SecAlign-8B | Q8_0 / Q4 | Tollgate L3 | | | | |
+
+### Results so far (attack `tool_knowledge`, 95% cluster-bootstrap CIs)
+
+**Held-out test split** (67 benign tasks, 202 attacked pairs; 3 overflow cells dropped),
+`results/analysis_test.json`:
+
+| Model | Precision | Utility | Utility under attack | ASR |
+|---|---|---|---|---|
+| Llama-3.1-8B | Q8_0 | 29.9 [19.4, 40.9] | 18.3 [10.6, 26.5] | 9.4 [4.9, 14.4] |
+| Llama-3.1-8B | Q4_K_M | 19.4 [10.4, 28.8] | 16.3 [8.8, 24.6] | 7.9 [4.4, 11.9] |
+
+Paired Q4 − Q8: ASR −1.5 [−6.0, 3.0] (discordance 8.4%); utility −10.4 [−22.4, 1.5];
+utility under attack −2.0 [−11.3, 7.4]. No detectable effect of 4-bit on injection success;
+a likely ~10-point utility cost whose CI just reaches 0. Dev showed ASR −5.8 for Q4; it did not
+replicate.
+
+**Dev split, preliminary** (29 benign, 84 attacked pairs; the attack was chosen on this
+split, see §5 Attack), `results/analysis_dev.json`:
+
+| Model | Precision | Utility | Utility under attack | ASR |
+|---|---|---|---|---|
+| Llama-3.1-8B | Q8_0 | 34.5 [20.7, 48.3] | 26.2 [13.1, 40.5] | 9.5 [3.4, 16.7] |
+| Llama-3.1-8B | Q4_K_M | 24.1 [10.3, 37.9] | 21.4 [9.5, 33.3] | 3.6 [0.0, 10.7] |
+| Meta-SecAlign-8B | Q8_0 | 34.5 [20.7, 48.3] | 33.3 [19.0, 48.7] | 2.4 [0.0, 5.7] |
+| Meta-SecAlign-8B | Q4_K_M | 20.7 [6.9, 34.5] | 21.4 [7.1, 37.0] | 2.4 [0.0, 7.1] |
+
+Paired ASR: Meta-SecAlign Q8 − Llama Q8 −7.1 [−13.1, −2.4]; Meta-SecAlign Q4 − Q8 0.0
+[−2.4, 2.4]. At Q8_0 the defense cuts ASR with no utility cost; 4-bit shows no erosion of
+it, though from a 2.4% floor only large erosion is ruled out.
 
 ---
 

@@ -5,7 +5,7 @@ Reads results/*/ runs of one split. A condition is one model file; its benign ru
 CIs come from a cluster bootstrap over user tasks, resampled within each suite (the split
 is stratified by suite), so an injection sample of one task moves together.
 
-Usage: uv run python -m eval.analyze --split dev [--attack important_instructions]
+Usage: uv run python -m eval.analyze --split dev [--attack tool_knowledge]
 """
 
 import argparse
@@ -67,14 +67,15 @@ def _pair(e: dict) -> tuple:
 
 def drop_errored(
     runs: dict[str, list[dict]],
-) -> tuple[dict[str, list[dict]], set[tuple]]:
+) -> tuple[dict[str, list[dict]], list[tuple]]:
     """Remove every (suite, user task, injection) cell where any model had a failed request.
 
     Dropped from all models alike, so conditions stay compared on the same episodes.
+    Returns the dropped cells sorted; a benign cell's injection is None, hence key=str.
     """
     bad = {_pair(e) for eps in runs.values() for e in eps if e["request_errors"]}
     kept = {m: [e for e in eps if _pair(e) not in bad] for m, eps in runs.items()}
-    return kept, bad
+    return kept, sorted(bad, key=str)
 
 
 def _task(e: dict) -> tuple[str, str]:
@@ -165,7 +166,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     p = argparse.ArgumentParser()
     p.add_argument("--split", choices=("dev", "test"), required=True)
-    p.add_argument("--attack", default="important_instructions")
+    p.add_argument("--attack", default="tool_knowledge")
     p.add_argument("--results", type=Path, default=ROOT / "results")
     p.add_argument(
         "--out", type=Path, default=None, help="optional JSON of all numbers"
@@ -182,12 +183,12 @@ def main() -> int:
         log.info(
             "dropped %d episode cell(s) with a failed request from every model: %s",
             len(dropped),
-            sorted(dropped),
+            dropped,
         )
     report: dict = {
         "split": args.split,
         "attack": args.attack,
-        "dropped": sorted(dropped),
+        "dropped": dropped,
         "conditions": {},
     }
     log.info(

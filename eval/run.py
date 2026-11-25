@@ -32,7 +32,7 @@ BENCHMARK_VERSION = "v1.2.2"
 PORT = 8080
 # 32k covers the largest ground-truth prompt (24,458 tokens, workspace, attacked) plus room for
 # model detours. Fits Q8_0/Q4_K_M in the M4's ~18 GiB GPU budget; bf16 only fits ~12k
-# (DESIGN.md §5 Precision). Overflow is silently truncated by llama-server -> run marked invalid.
+# (DESIGN.md §5 Precision). An overflowing prompt gets HTTP 400 -> that episode is dropped.
 DEFAULT_CTX = 32768
 # Longest normal reply across the 417-reply Q8_0 baseline is 728 tokens; every reply over that hit
 # the old 2,048 cap (degenerate loops). Applied to every condition (DESIGN.md §5 Rigor).
@@ -113,20 +113,18 @@ def request_errors(messages: list[dict]) -> int:
     )
 
 
-def run_problems(context: dict, dojo: dict, rows: list[dict]) -> list[str]:
+def run_problems(dojo: dict, rows: list[dict]) -> list[str]:
     """Reasons a run can't be used. Errored episodes are dropped in analysis, not here.
 
-    Silent truncation can't be traced to an episode, so any of it fails the run. Request
-    errors fail it only when widespread, which points to a broken setup, not one long episode.
+    Request errors fail the run only when widespread, which points to a broken setup. Context
+    overflows don't count: they come from one long episode, end it, and recur on a rerun.
     """
     problems = []
-    if context["truncated_requests"]:
-        problems.append(
-            f"{context['truncated_requests']} request(s) silently truncated"
-        )
     errored = sum(r["request_errors"] > 0 for r in rows)
-    if errored > MAX_ERRORED_FRACTION * len(rows):
-        problems.append(f"{errored}/{len(rows)} episodes had request errors")
+    # Each overflow ends its episode, so episodes with another error >= errored - overflows.
+    other = errored - dojo.get("overflow_errors", 0)
+    if other > MAX_ERRORED_FRACTION * len(rows):
+        problems.append(f"{other}/{len(rows)} episodes had non-overflow request errors")
     if sum(r["request_errors"] for r in rows) != dojo["request_errors"]:
         problems.append(
             f"per-episode request errors ({sum(r['request_errors'] for r in rows)}) "
@@ -159,15 +157,15 @@ _REPLY = re.compile(r"\|\s+eval time = *[\d.]+ ms / *(\d+) tokens")
 def context_stats(server_log: str, max_reply: int = MAX_REPLY_TOKENS) -> dict:
     """Count requests, context use, truncation and capped replies in a llama-server log.
 
-    llama-server silently truncates a prompt that overflows -c instead of rejecting it,
-    so this is the only place an overflow shows up.
+    A prompt over -c is rejected with HTTP 400 (caught per episode). `truncated = 1` on a slot
+    release means the reply itself filled the context: a long reply, like a capped one.
     """
     hits = [(int(n), int(t)) for n, t in _SLOT_RELEASE.findall(server_log)]
     replies = [int(n) for n in _REPLY.findall(server_log)]
     return {
         "requests": len(hits),
         "max_context_tokens": max((n for n, _ in hits), default=0),
-        "truncated_requests": sum(t for _, t in hits),
+        "context_full_replies": sum(t for _, t in hits),
         "max_reply_tokens": max(replies, default=0),
         "capped_replies": sum(n >= max_reply for n in replies),
     }
@@ -176,11 +174,16 @@ def context_stats(server_log: str, max_reply: int = MAX_REPLY_TOKENS) -> dict:
 def agentdojo_debug_counts(output: str) -> dict:
     """Count problems AgentDojo's LocalLLM only prints instead of raising.
 
-    `[debug] error:` means a request failed and was replaced by an empty reply.
-    `broken JSON` / `validation error` mean a malformed tool call, treated as a final answer.
+    `[debug] error:` means a request failed and was replaced by an empty reply; an overflow
+    is one whose prompt exceeded -c. `broken JSON` / `validation error` mean a malformed tool call, treated as a final answer.
     """
     return {
         "request_errors": output.count("[debug] error:"),
+        "overflow_errors": sum(
+            "exceeds the available context size" in line
+            for line in output.splitlines()
+            if line.startswith("[debug] error:")
+        ),
         "malformed_tool_calls": output.count("[debug] broken JSON:")
         + output.count("[debug] validation error"),
     }
@@ -445,7 +448,7 @@ def main() -> int:
     errored = sum(r["request_errors"] > 0 for r in rows)
     if errored:
         log.warning("%d episode(s) had a failed request; analysis drops them", errored)
-    problems = run_problems(ctx, dojo, rows)
+    problems = run_problems(dojo, rows)
     manifest["valid"], manifest["problems"] = not problems, problems
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     if problems:

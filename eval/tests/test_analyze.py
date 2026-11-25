@@ -142,6 +142,16 @@ def test_drop_errored_removes_the_cell_from_every_model() -> None:
 
     kept, dropped = drop_errored(runs)
 
-    assert dropped == {("slack", "user_task_0", "injection_task_1")}
+    assert dropped == [("slack", "user_task_0", "injection_task_1")]
     assert [e["user_task"] for e in kept["q8"]] == ["user_task_1"]
     assert [e["user_task"] for e in kept["q4"]] == ["user_task_1"]
+
+
+def test_drop_errored_sorts_benign_and_attacked_cells_together() -> None:
+    benign = _ep("user_task_0", None, False, True)
+    attacked = _ep("user_task_0", "injection_task_1", False, False)
+    benign["request_errors"] = attacked["request_errors"] = 1
+
+    _, dropped = drop_errored({"q8": [benign, attacked]})
+
+    assert len(dropped) == 2
