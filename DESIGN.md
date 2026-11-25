@@ -370,12 +370,14 @@ tollgate/
 │   ├── src/main/resources/   application.yml, policies/<suite>.yml (sensitive tools)
 │   └── src/test/java/.../    unit + Testcontainers integration tests
 ├── eval/                     Python: AgentDojo integration and runs
-│   ├── tollgate_element.py   AgentDojo pipeline element that calls the gateway
-│   ├── run.py                runs one condition, writes results/<run-id>.jsonl
-│   ├── splits.json           fixed dev/test task split
+│   ├── tollgate_element.py   AgentDojo pipeline element that calls the gateway (Phase B)
+│   ├── run.py                runs one condition (model x suite x attack x split)
+│   ├── run_split.sh          runs one condition over all four suites
+│   ├── analyze.py            bootstrap CIs, paired differences (no separate analysis/ dir)
+│   ├── splits.py, splits.json   fixed dev/test task split
+│   ├── context_budget.py     static context floor per task
 │   └── tests/
-├── training/                 Phase C: adapter merge + GGUF conversion scripts
-├── analysis/                 bootstrap CIs, tables, plots
+├── training/                 model download, chat template check, GGUF conversion
 ├── loadtest/                 k6 scripts
 └── results/                  one folder per run: config, raw outputs, summary
 ```
@@ -410,13 +412,24 @@ after any phase, what's done is still usable.
 **Exit:** a results file with the undefended baseline, with confidence intervals, for each model
 and precision.
 
+**Status: done (2026-11-24).** Undefended Llama-3.1-8B at Q8_0 and Q4_K_M on the held-out test
+split (`results/analysis_test.json`); numbers in §5 "Results so far". Changes from the plan,
+each with its reason in §5: Q8_0 instead of bf16 as the reference precision; reply cap 1024;
+no sandwich defense; attack `tool_knowledge` (not `important_instructions`, which hit an ASR
+floor on dev); overflow episodes dropped per episode. Not done: the sanity check against the
+paper (no published 8B AgentDojo number exists; see §5 Reference numbers). Pulled forward
+from Phase C: all four GGUFs are built and checked, and Meta-SecAlign-8B has been run on the
+**dev** split only, as a preliminary result (`results/analysis_dev.json`).
+
 ### Phase B: Tollgate, the gateway (2–3 weekends) — *the SWE half*
 Build in this order; each step is testable before the next.
 1. **Skeleton:** Spring Boot app, the three endpoints with L0 (allow everything), Actuator
    health/metrics, Dockerfile, CI running `mvnw test`.
 2. **Python element:** `TollgateElement` in AgentDojo's pipeline, calling the gateway, with
    timeouts and fail-closed behavior. Run L0 end to end; ASR should match Phase A (if not,
-   the integration changed something; fix before going further).
+   the integration changed something; fix before going further). The Phase A reference is
+   the test split, attack `tool_knowledge`: Q8_0 ASR 9.4%, utility 29.9%. A dev-split L0 run
+   can be compared against `results/analysis_dev.json` first, at a third of the cost.
 3. **Policy engine:** L1 (session allowlist + schema validation), L2 (argument provenance),
    L3 (output marking). Each rule gets unit tests, including the attack it targets and a
    legitimate call it must allow.
@@ -444,6 +457,11 @@ with the numbers and how to reproduce them.
    the system-level one, and does stacking them recover what's lost?
 
 **Exit:** full results table; plots of ASR vs. utility for every condition.
+
+**Status (2026-11-24):** step 1 done in Phase A prep (`training/`); the template check passes
+on the Meta-SecAlign Q8_0 GGUF. Step 2's unquantized check can't run at 32k context (bf16 fits
+only ~12k). Step 3 has dev-split results for Meta-SecAlign alone; its test-split runs and all
+Tollgate L3 rows remain.
 
 ### Phase D: Write-up (1 weekend)
 - README: headline results table, plots, reproduction commands.
@@ -492,6 +510,7 @@ quantization.
 ## 11. Open questions (decide during the project)
 
 - Does the planning step use the same model, or a separate call with a stricter prompt?
-- Which AgentDojo attacks to report as the headline (all of them, or the strongest)?
-- How many tasks in the dev/test split, given run time per condition on the M4?
+- ~~Which AgentDojo attacks to report as the headline?~~ Decided: `tool_knowledge` (§5 Attack).
+- ~~How many tasks in the dev/test split?~~ Decided: 29 dev / 68 test user tasks, 3
+  injections per task, in `eval/splits.json` (§5 Rigor).
 - Whether InjecAgent is worth the integration time, after Phase A.
