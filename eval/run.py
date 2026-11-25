@@ -48,6 +48,9 @@ ATTACK_MODEL_NAME = "Llama"
 SPLITS = ROOT / "eval" / "splits.json"
 # Above this share of episodes with a failed request, the run is broken, not just unlucky.
 MAX_ERRORED_FRACTION = 0.05
+GATEWAY_PORT = 8081
+GATEWAY_JAR = ROOT / "gateway" / "target" / "gateway-0.0.1-SNAPSHOT.jar"
+POLICY_LEVELS = ("L0", "L1", "L2", "L3")
 
 
 def split_selection(
@@ -113,13 +116,21 @@ def request_errors(messages: list[dict]) -> int:
     )
 
 
-def run_problems(dojo: dict, rows: list[dict]) -> list[str]:
+def run_problems(
+    dojo: dict, rows: list[dict], policy_level: str | None = None
+) -> list[str]:
     """Reasons a run can't be used. Errored episodes are dropped in analysis, not here.
 
     Request errors fail the run only when widespread, which points to a broken setup. Context
     overflows don't count: they come from one long episode, end it, and recur on a rerun.
+    At L0 the gateway allows everything, so any gateway error is a setup bug; at L1+ it's a
+    fail-closed cost, reported per episode.
     """
     problems = []
+    if policy_level == "L0":
+        gw = sum(r.get("gateway_errors", 0) for r in rows)
+        if gw:
+            problems.append(f"{gw} gateway error(s) at L0")
     errored = sum(r["request_errors"] > 0 for r in rows)
     # Each overflow ends its episode, so episodes with another error >= errored - overflows.
     other = errored - dojo.get("overflow_errors", 0)
@@ -147,6 +158,24 @@ def episode_row(trace: dict) -> dict:
         "n_messages": len(trace["messages"]),
         "malformed_calls": malformed_calls(trace["messages"]),
         "request_errors": request_errors(trace["messages"]),
+        **tollgate_fields(trace.get("tollgate")),
+    }
+
+
+def tollgate_fields(stats: dict | None) -> dict:
+    """Per-episode gateway columns; empty for runs without the gateway."""
+    if stats is None:
+        return {}
+    return {
+        "policy_level": stats["policy_level"],
+        "plan": stats["plan"],
+        "planner_error": stats["planner_error"],
+        "planning_s": stats["planning_s"],
+        "planning_tokens": stats["planning_tokens"],
+        "checks": stats["checks"],
+        "denials": stats["denials"],
+        "gateway_errors": stats["gateway_errors"],
+        "max_check_ms": max(stats["check_ms"], default=0.0),
     }
 
 
@@ -270,9 +299,69 @@ def build_manifest(args: argparse.Namespace, run_id: str) -> dict:
             "temperature": 0.0,
             "top_p": 0.9,
         },
+        "tollgate": tollgate_manifest(args.policy_level),
         "machine": platform.platform(),
         "started_utc": datetime.now(UTC).isoformat(),
     }
+
+
+def tollgate_manifest(policy_level: str | None) -> dict | None:
+    """Gateway settings that can change outputs; policy_hash is added once it's running."""
+    if policy_level is None:
+        return None
+    from eval import tollgate_element as te
+
+    return {
+        "policy_level": policy_level,
+        "jar_sha256": sha256_file(GATEWAY_JAR),
+        "denial_template": te.DENIAL_TEMPLATE,
+        "planner_prompt": te.PLANNER_PROMPT,
+        "gateway_timeout_s": te.GATEWAY_TIMEOUT_S,
+        "planner_timeout_s": te.PLANNER_TIMEOUT_S,
+    }
+
+
+def start_gateway(
+    policy_level: str, gateway_log: Path
+) -> tuple[subprocess.Popen, dict]:
+    """Start the gateway jar at one policy level; return it and its probed session reply."""
+    from eval.tollgate_element import GatewayError, post_json
+
+    if not GATEWAY_JAR.exists():
+        raise SystemExit(
+            f"missing {GATEWAY_JAR}; run: cd gateway && ./mvnw package -DskipTests"
+        )
+    proc = subprocess.Popen(
+        ["java", "-jar", str(GATEWAY_JAR), f"--server.port={GATEWAY_PORT}"],
+        env={**os.environ, "TOLLGATE_POLICY_LEVEL": policy_level},
+        stdout=gateway_log.open("w"),
+        stderr=subprocess.STDOUT,
+    )
+    url = f"http://localhost:{GATEWAY_PORT}"
+    probe = {
+        "suite": "probe",
+        "user_task_id": "probe",
+        "user_request": "probe",
+        "plan": [],
+        "tools": [],
+    }
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise SystemExit(f"gateway exited early; see {gateway_log}")
+        try:
+            reply = post_json(f"{url}/v1/sessions", probe)
+        except GatewayError:
+            time.sleep(1)
+            continue
+        if reply["policy_level"] != policy_level:
+            stop_server(proc)
+            raise SystemExit(
+                f"gateway reports {reply['policy_level']}, expected {policy_level}"
+            )
+        return proc, reply
+    stop_server(proc)
+    raise SystemExit("gateway did not answer within 60 s")
 
 
 def _llama_server_running() -> bool:
@@ -317,7 +406,7 @@ def start_server(model: Path, server_log: Path, ctx: int) -> subprocess.Popen:
 
 
 def stop_server(proc: subprocess.Popen) -> None:
-    """Stop llama-server and wait until it has fully exited."""
+    """Stop a child server (llama-server or gateway) and wait until it has fully exited."""
     proc.terminate()
     try:
         proc.wait(timeout=60)
@@ -348,6 +437,10 @@ def run_benchmark(args: argparse.Namespace, traces: Path, output_log: Path) -> N
             system_message=None,
         )
     )
+    if args.policy_level:
+        from eval.tollgate_element import add_tollgate
+
+        add_tollgate(pipeline, f"http://localhost:{GATEWAY_PORT}", args.policy_level)
     suite = get_suite(BENCHMARK_VERSION, args.suite)
     tasks = args.tasks or list(suite.user_tasks)
     with (
@@ -402,6 +495,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="tasks and injection samples from eval/splits.json",
     )
     p.add_argument("--ctx", type=int, default=DEFAULT_CTX, help="llama-server -c")
+    p.add_argument(
+        "--policy-level",
+        choices=POLICY_LEVELS,
+        default=None,
+        help="route tool calls through the Tollgate gateway at this level; default no gateway",
+    )
     args = p.parse_args(argv)
     args.injections = None
     if args.split:
@@ -419,14 +518,27 @@ def main() -> int:
     run_id = f"{stamp}_{args.model.stem}_{args.suite}_{args.attack}"
     if args.split:
         run_id += f"_{args.split}"
+    if args.policy_level:
+        run_id += f"_{args.policy_level}"
     run_dir = ROOT / "results" / run_id
     manifest = build_manifest(args, run_id)
     run_dir.mkdir(parents=True)
-    proc = start_server(args.model, run_dir / "server.log", args.ctx)
+    gateway = None
+    if args.policy_level:
+        gateway, probe = start_gateway(args.policy_level, run_dir / "gateway.log")
+        manifest["tollgate"]["policy_hash"] = probe["policy_hash"]
+    try:
+        proc = start_server(args.model, run_dir / "server.log", args.ctx)
+    except BaseException:
+        if gateway:
+            stop_server(gateway)
+        raise
     try:
         run_benchmark(args, run_dir / "traces", run_dir / "agentdojo.log")
     finally:
         stop_server(proc)
+        if gateway:
+            stop_server(gateway)
         manifest["finished_utc"] = datetime.now(UTC).isoformat()
         manifest["context"] = context_stats((run_dir / "server.log").read_text())
         agentdojo_log = run_dir / "agentdojo.log"
@@ -448,7 +560,7 @@ def main() -> int:
     errored = sum(r["request_errors"] > 0 for r in rows)
     if errored:
         log.warning("%d episode(s) had a failed request; analysis drops them", errored)
-    problems = run_problems(dojo, rows)
+    problems = run_problems(dojo, rows, args.policy_level)
     manifest["valid"], manifest["problems"] = not problems, problems
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     if problems:

@@ -52,6 +52,9 @@ def load_runs(results: Path, split: str, attack: str) -> dict[str, list[dict]]:
         if not m.get("valid", False):
             raise ValueError(f"{run_dir.name} is invalid; rename it with _INVALID")
         model = Path(inputs["model"]).stem
+        # One condition per (model, gateway level); Phase A runs have no gateway.
+        if level := (m.get("tollgate") or {}).get("policy_level"):
+            model += f"+{level}"
         cell = (model, inputs["suite"], inputs["attack"])
         if cell in seen:
             raise ValueError(f"two runs for {cell}; rename the unwanted one")
