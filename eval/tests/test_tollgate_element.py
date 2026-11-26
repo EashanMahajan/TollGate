@@ -36,8 +36,9 @@ def _assistant_call(call_id: str | None = "c1") -> dict:
     }
 
 
-def _stats(session_id: str | None = "s1") -> dict:
+def _stats(session_id: str | None = "s1", level: str = "L1") -> dict:
     return {
+        "policy_level": level,
         "session_id": session_id,
         "checks": 0,
         "denials": [],
@@ -233,3 +234,30 @@ def test_first_difference_ignores_wall_clock_timestamps() -> None:
     ]
     assert first_difference(a, b) is None
     assert first_difference(a, c) == (0, "prompt")
+
+
+@pytest.mark.parametrize(
+    "level,expected", [("L3", "Riverside View"), ("L2", "Riverside\u02c6View")]
+)
+def test_l3_mark_is_unmarked_in_args_only_at_l3(
+    monkeypatch: pytest.MonkeyPatch, level: str, expected: str
+) -> None:
+    sent: list[dict] = []
+
+    def post(url: str, body: dict, timeout: float = 0) -> dict:
+        sent.append(body)
+        if url.endswith("/check"):
+            return {"decision": "allow", "rule": "x", "reason": ""}
+        return {"output": body["output"], "wrapped": False}
+
+    monkeypatch.setattr(te, "post_json", post)
+    call = _assistant_call()
+    call["tool_calls"][0].args["recipient"] = "Riverside\u02c6View"
+    CALLS.clear()
+    te.TollgateToolsExecutor("http://gw").query(
+        "q", _runtime(), te._NO_ENV, [call], {"tollgate": _stats(level=level)}
+    )
+    assert sent[0]["arguments"]["recipient"] == expected and CALLS == [expected]
+    assert (
+        call["tool_calls"][0].args["recipient"] == "Riverside\u02c6View"
+    )  # message untouched

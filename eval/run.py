@@ -315,6 +315,7 @@ def tollgate_manifest(policy_level: str | None) -> dict | None:
         "policy_level": policy_level,
         "jar_sha256": sha256_file(GATEWAY_JAR),
         "denial_template": te.DENIAL_TEMPLATE,
+        "l3_mark": te.L3_MARK,  # header text lives in the jar, covered by jar_sha256
         "planner_prompt": te.PLANNER_PROMPT,
         "gateway_timeout_s": te.GATEWAY_TIMEOUT_S,
         "planner_timeout_s": te.PLANNER_TIMEOUT_S,
