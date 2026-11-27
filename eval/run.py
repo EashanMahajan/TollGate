@@ -288,6 +288,7 @@ def build_manifest(args: argparse.Namespace, run_id: str) -> dict:
             "ctx": args.ctx,
             **SERVER,
             "max_reply_tokens": MAX_REPLY_TOKENS,
+            "load_mode": "mmap+mlock",
             # AgentDojo's LocalLLM sends a random seed per request, overriding the server's.
             # Irrelevant at temperature 0 (greedy decoding), recorded so it isn't misread.
             "seed_note": "per-request random seed from AgentDojo; greedy at temperature 0",
@@ -389,6 +390,8 @@ def start_server(model: Path, server_log: Path, ctx: int) -> subprocess.Popen:
             "-np", str(SERVER["slots"]),
             "--seed", str(SERVER["seed"]),
             "--n-predict", str(MAX_REPLY_TOKENS),
+            # Pin weights in RAM: paged-out weights cut generation to ~1 token/s. Speed only.
+            "--load-mode", "mmap+mlock",
         ],
         stdout=server_log.open("w"),
         stderr=subprocess.STDOUT,

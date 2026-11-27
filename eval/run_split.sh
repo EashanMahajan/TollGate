@@ -20,7 +20,9 @@ cd "$ROOT"
 pgrep -x llama-server >/dev/null && { echo "a llama-server is already running" >&2; exit 1; }
 
 # One caffeinate for the whole loop: a per-suite one leaves gaps the Mac can idle-sleep in.
-caffeinate -i -w $$ &
+# -s also blocks system sleep on AC. A closed lid still sleeps the Mac; chain conditions
+# inside one outer caffeinate, since the gap between two run_split calls can sleep too.
+caffeinate -is -w $$ &
 
 status=0
 for suite in banking slack travel workspace; do
