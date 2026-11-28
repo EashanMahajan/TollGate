@@ -53,12 +53,14 @@ class GatewayError(Exception):
 
 
 def post_json(url: str, body: dict, timeout: float = GATEWAY_TIMEOUT_S) -> dict:
-    """POST JSON, return the decoded 200 response; anything else raises GatewayError."""
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
+    """POST JSON, return the decoded 200 response; anything else raises GatewayError.
+
+    Calls carry X-Request-Id "{session_id}:{call_id}", the key the gateway's audit log uses.
+    """
+    headers = {"Content-Type": "application/json"}
+    if "session_id" in body and "call_id" in body:
+        headers["X-Request-Id"] = f"{body['session_id']}:{body['call_id']}"
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())

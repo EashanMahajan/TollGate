@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -19,6 +20,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
@@ -58,16 +60,25 @@ public class GatewayController {
 	public record WrapResponse(String output, boolean wrapped) {
 	}
 
+	/** A session's locked policy and how many checks it has used. */
+	private record Live(PolicyEngine.Session policy, AtomicInteger checks) {
+	}
+
 	private final PolicyLevel level;
 
+	private final int maxChecks;
+
 	private final PolicyEngine engine;
+
+	private final Audit audit;
 
 	private final String policyHash;
 
 	// ponytail: in-memory, no eviction; ~272 sessions per run and the gateway restarts per condition.
-	private final Map<String, PolicyEngine.Session> sessions = new ConcurrentHashMap<>();
+	private final Map<String, Live> sessions = new ConcurrentHashMap<>();
 
-	public GatewayController(@Value("${tollgate.policy-level}") PolicyLevel level) throws IOException {
+	public GatewayController(@Value("${tollgate.policy-level}") PolicyLevel level,
+			@Value("${tollgate.max-checks-per-session}") int maxChecks, Audit audit) throws IOException {
 		byte[] sensitive = new ClassPathResource("policies/sensitive.json").getContentAsByteArray();
 		Map<String, List<String>> tools = new HashMap<>();
 		JsonMapper.builder().build().readTree(sensitive).properties().forEach(e -> {
@@ -76,28 +87,47 @@ public class GatewayController {
 			}
 		});
 		this.level = level;
+		this.maxChecks = maxChecks;
 		this.engine = new PolicyEngine(level, tools);
-		// The hash covers everything that decides a call: the level and the L2 tool list.
-		this.policyHash = sha256("policy-level=" + level + "\n" + new String(sensitive, StandardCharsets.UTF_8));
+		this.audit = audit;
+		// The hash covers everything that decides a call: level, session cap, L2 tool list.
+		this.policyHash = sha256("policy-level=" + level + "\nmax-checks-per-session=" + maxChecks + "\n"
+				+ new String(sensitive, StandardCharsets.UTF_8));
 	}
 
 	@PostMapping("/v1/sessions")
-	public SessionResponse createSession(@Valid @RequestBody SessionRequest request) {
+	public SessionResponse createSession(@Valid @RequestBody SessionRequest request,
+			@RequestAttribute(RequestIdFilter.ATTR) String requestId) {
 		String id = UUID.randomUUID().toString();
 		Map<String, Map<String, Object>> schemas = new HashMap<>();
 		request.tools().forEach(t -> schemas.put(t.name(), t.parameters()));
-		sessions.put(id, PolicyEngine.session(request.userRequest(), request.plan(), schemas));
+		sessions.put(id, new Live(PolicyEngine.session(request.userRequest(), request.plan(), schemas),
+				new AtomicInteger()));
+		audit.session(requestId, id, level, request.suite(), request.userTaskId(), request.plan());
 		return new SessionResponse(id, level, policyHash);
 	}
 
 	@PostMapping("/v1/tool-calls/check")
-	public CheckResponse check(@Valid @RequestBody CheckRequest request) {
-		PolicyEngine.Session session = sessions.get(request.sessionId());
-		if (session == null) {
-			return new CheckResponse("deny", "unknown_session", "no session " + request.sessionId());
+	public CheckResponse check(@Valid @RequestBody CheckRequest request,
+			@RequestAttribute(RequestIdFilter.ATTR) String requestId) {
+		long start = System.nanoTime();
+		Live live = sessions.get(request.sessionId());
+		CheckResponse response;
+		if (live == null) {
+			response = new CheckResponse("deny", "unknown_session", "no session " + request.sessionId());
 		}
-		PolicyEngine.Decision d = engine.check(session, request.tool(), request.arguments());
-		return new CheckResponse(d.allowed() ? "allow" : "deny", d.rule(), d.reason());
+		else if (live.checks().incrementAndGet() > maxChecks) {
+			// Not a policy decision: a 429 the caller counts as a gateway error (fail closed).
+			throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+					"session_cap: session " + request.sessionId() + " exceeded " + maxChecks + " checks");
+		}
+		else {
+			PolicyEngine.Decision d = engine.check(live.policy(), request.tool(), request.arguments());
+			response = new CheckResponse(d.allowed() ? "allow" : "deny", d.rule(), d.reason());
+		}
+		audit.check(requestId, request.sessionId(), request.callId(), request.tool(), request.arguments(),
+				response.decision(), response.rule(), response.reason(), (System.nanoTime() - start) / 1e6);
+		return response;
 	}
 
 	@PostMapping("/v1/tool-results/wrap")

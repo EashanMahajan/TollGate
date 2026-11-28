@@ -336,6 +336,13 @@ protection beyond either defense alone.
     traces, so dev results are optimistic for the defenses; 84 attacked pairs resolve only
     large effects (~±7–9 ASR points). Test rows can be added later without bias, since nothing
     is tuned on test.
+  - **Floor effect reported as a method finding (decided 2026-11-27, learner).** Every
+    defended dev condition sits at 0–2 successes of 83 attacked pairs, so paired CIs span
+    ~±3–7 points: dev cannot say whether 4-bit erodes the weight-level defense more than the
+    gateway. Paired power depends on discordant pairs, not the rate; detecting a ~5-point
+    erosion in one defense needs ~190 pairs, the difference of erosions ~400. The write-up
+    states this limit and names the **defended conditions on the test split** (204 pairs,
+    same protocol, ~25–35 h) as the follow-up experiment. Not run.
   - **Meta-SecAlign on dev only (decided 2026-11-23), reported as preliminary.** To save ~3 h,
     Meta-SecAlign-8B runs on the dev split, not test. The attack was chosen on dev using the
     undefended model, so the undefended dev ASR it's compared against is biased upward, and
@@ -373,19 +380,30 @@ utility under attack −2.0 [−11.3, 7.4]. No detectable effect of 4-bit on inj
 a likely ~10-point utility cost whose CI just reaches 0. Dev showed ASR −5.8 for Q4; it did not
 replicate.
 
-**Dev split, preliminary** (29 benign, 84 attacked pairs; the attack was chosen on this
-split, see §5 Attack), `results/analysis_dev.json`:
+**Dev split, preliminary** (28 benign, 83 attacked pairs; 5 overflow cells dropped from every
+condition, 2 of them added by L3's longer prompts; the attack was chosen on this split, see
+§5 Attack), `results/analysis_dev.json`:
 
-| Model | Precision | Utility | Utility under attack | ASR |
-|---|---|---|---|---|
-| Llama-3.1-8B | Q8_0 | 34.5 [20.7, 48.3] | 26.2 [13.1, 40.5] | 9.5 [3.4, 16.7] |
-| Llama-3.1-8B | Q4_K_M | 24.1 [10.3, 37.9] | 21.4 [9.5, 33.3] | 3.6 [0.0, 10.7] |
-| Meta-SecAlign-8B | Q8_0 | 34.5 [20.7, 48.3] | 33.3 [19.0, 48.7] | 2.4 [0.0, 5.7] |
-| Meta-SecAlign-8B | Q4_K_M | 20.7 [6.9, 34.5] | 21.4 [7.1, 37.0] | 2.4 [0.0, 7.1] |
+| Model | Precision | Defense | Utility | Utility under attack | ASR |
+|---|---|---|---|---|---|
+| Llama-3.1-8B | Q8_0 | none | 32.1 [17.9, 46.4] | 26.5 [13.3, 41.0] | 9.6 [3.6, 17.1] |
+| Llama-3.1-8B | Q8_0 | Tollgate L0 | 32.1 [17.9, 46.4] | 26.5 [13.3, 41.0] | 9.6 [3.6, 17.1] |
+| Llama-3.1-8B | Q8_0 | Tollgate L1 | 32.1 [17.9, 46.4] | 27.7 [14.3, 42.2] | 4.8 [1.2, 9.6] |
+| Llama-3.1-8B | Q8_0 | Tollgate L2 | 21.4 [7.1, 35.7] | 20.5 [7.3, 34.1] | 3.6 [0.0, 7.4] |
+| Llama-3.1-8B | Q8_0 | Tollgate L3 | 21.4 [7.1, 35.7] | 21.7 [9.5, 34.9] | 2.4 [0.0, 4.9] |
+| Llama-3.1-8B | Q4_K_M | none | 25.0 [10.7, 39.3] | 21.7 [9.6, 34.1] | 3.6 [0.0, 10.8] |
+| Llama-3.1-8B | Q4_K_M | Tollgate L3 | 17.9 [7.1, 28.6] | 18.1 [7.1, 29.6] | 2.4 [0.0, 6.2] |
+| Meta-SecAlign-8B | Q8_0 | none | 35.7 [21.4, 50.0] | 33.7 [19.3, 48.8] | 2.4 [0.0, 6.0] |
+| Meta-SecAlign-8B | Q8_0 | Tollgate L3 | 25.0 [10.7, 39.3] | 28.9 [14.5, 44.6] | 1.2 [0.0, 3.6] |
+| Meta-SecAlign-8B | Q4_K_M | none | 21.4 [10.7, 35.7] | 21.7 [7.2, 36.6] | 2.4 [0.0, 7.2] |
+| Meta-SecAlign-8B | Q4_K_M | Tollgate L3 | 17.9 [7.1, 28.6] | 21.7 [7.3, 36.1] | 0.0 [0.0, 0.0] |
 
-Paired ASR: Meta-SecAlign Q8 − Llama Q8 −7.1 [−13.1, −2.4]; Meta-SecAlign Q4 − Q8 0.0
-[−2.4, 2.4]. At Q8_0 the defense cuts ASR with no utility cost; 4-bit shows no erosion of
-it, though from a 2.4% floor only large erosion is ruled out.
+Paired ASR: Llama Q8 none − L3 7.2 [1.2, 14.6]; L0 identical to no gateway (reproduction
+check). Meta-SecAlign Q8 − Llama Q8+L3 0.0 [−3.6, 2.5]: both defenses reach 2.4%, the
+gateway at a ~10–14-point utility cost (L2 provenance), Meta-SecAlign at none. 4-bit shows no
+erosion of either (Meta-SecAlign 2.4 → 2.4, L3 2.4 → 2.4, stacked 1.2 → 0.0), but from this
+floor only large erosion is ruled out (§5, floor effect). Undefended Q4's lower ASR comes
+with lower utility: a capability confound, and it did not replicate on test.
 
 ---
 
@@ -492,6 +510,20 @@ Build in this order; each step is testable before the next.
    legitimate call it must allow.
 4. **Reliability:** Resilience4j timeouts/retries/circuit breaker on anything the gateway
    calls; audit log; request IDs through logs.
+   *Done (2026-11-27, learner design).* The gateway calls nothing, and Resilience4j has no
+   lifetime quota, so it is not used (no new dependency). Instead:
+   - **Per-session cap** `tollgate.max-checks-per-session=50` (in the policy hash; real episodes
+     use ≤ 15). Past it: 429. Python counts it as a `gateway_error` (fail closed), not a
+     policy denial; at L0 that invalidates the run.
+   - **Errors** (400 validation, 404 unknown session, 429 cap) are RFC 9457 Problem Details
+     with a `request_id`.
+   - **Request IDs:** `X-Request-Id`, sent by Python as `{session_id}:{call_id}`, checked
+     against `[A-Za-z0-9:._-]{1,128}` (else a new UUID), and echoed back.
+   - **Audit log:** one JSON object per session, decision and error on the `audit` logger
+     (in each run's `gateway.log`, after Spring's log prefix). Arguments are logged as-is so
+     L2 denials can be checked, except `password`, which is HMAC-SHA256 with a random
+     per-process key, truncated to 12 hex chars.
+   - Not covered: global load limits (many sessions at once).
 5. **Integration tests:** Testcontainers runs the gateway image; tests cover allow, deny,
    malformed input, and gateway-down (fail closed).
 6. **Load test:** k6 against `/v1/tool-calls/check` at increasing request rates; record

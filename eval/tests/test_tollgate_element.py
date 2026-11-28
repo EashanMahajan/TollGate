@@ -261,3 +261,31 @@ def test_l3_mark_is_unmarked_in_args_only_at_l3(
     assert (
         call["tool_calls"][0].args["recipient"] == "Riverside\u02c6View"
     )  # message untouched
+
+
+def test_session_cap_429_is_a_gateway_error_and_request_id_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import urllib.error
+
+    seen: list[str | None] = []
+
+    def urlopen(req: object, timeout: float = 0) -> object:
+        seen.append(req.get_header("X-request-id"))  # urllib capitalizes header names
+        raise urllib.error.HTTPError(
+            req.full_url, 429, "Too Many Requests", {}, io.BytesIO()
+        )
+
+    monkeypatch.setattr(te.urllib.request, "urlopen", urlopen)
+    with pytest.raises(te.GatewayError, match="429"):
+        te.post_json(
+            "http://gw/v1/tool-calls/check", {"session_id": "s1", "call_id": "c7"}
+        )
+    assert seen == ["s1:c7"]
+    result = _execute(stats := _stats())[
+        -1
+    ]  # the executor's view: fail closed, not a policy denial
+    assert result["error"] == "Tool call denied by policy: gateway_error"
+    assert stats["gateway_errors"] == 1
+    assert stats["denials"] == [{"tool": "send_money", "rule": "gateway_error"}]
