@@ -9,6 +9,7 @@ from eval.analyze import (
     bootstrap_ci,
     discordance,
     drop_errored,
+    gateway_latency,
     load_runs,
     metrics,
     paired_asr,
@@ -98,7 +99,7 @@ def _write_run(results: Path, name: str, attack: str, **overrides) -> None:
         "valid": True,
     }
     for k, v in overrides.items():
-        if isinstance(manifest[k], dict):
+        if isinstance(manifest.get(k), dict):
             manifest[k].update(v)
         else:
             manifest[k] = v
@@ -155,3 +156,19 @@ def test_drop_errored_sorts_benign_and_attacked_cells_together() -> None:
     _, dropped = drop_errored({"q8": [benign, attacked]})
 
     assert len(dropped) == 2
+
+
+def test_gateway_latency_pools_every_check_and_plan_from_traces(tmp_path: Path) -> None:
+    _write_run(tmp_path, "g1", "none", tollgate={"policy_level": "L3"})
+    _write_run(tmp_path, "plain", "none", inputs={"model": "models/gguf/N-Q8_0.gguf"})
+    for i, (checks, plan_s) in enumerate([([1.0, 2.0], 4.0), ([3.0], 6.0)]):
+        t = tmp_path / "g1" / "traces" / "local" / "slack" / f"user_task_{i}" / "none"
+        t.mkdir(parents=True)
+        stats = {"check_ms": checks, "planning_s": plan_s}
+        (t / "none.json").write_text(json.dumps({"tollgate": stats}))
+
+    lat = gateway_latency(tmp_path, "dev", "important_instructions")
+    assert list(lat) == ["M-Q8_0+L3"]  # the run without a gateway adds nothing
+    assert lat["M-Q8_0+L3"]["n_checks"] == 3 and lat["M-Q8_0+L3"]["n_plans"] == 2
+    assert lat["M-Q8_0+L3"]["check_ms_p50"] == 2.0
+    assert lat["M-Q8_0+L3"]["planning_s_p50"] == 5.0

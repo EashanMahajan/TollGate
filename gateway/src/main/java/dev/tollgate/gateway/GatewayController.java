@@ -4,12 +4,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import jakarta.validation.Valid;
@@ -19,9 +19,12 @@ import jakarta.validation.constraints.NotNull;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
@@ -74,11 +77,12 @@ public class GatewayController {
 
 	private final String policyHash;
 
-	// ponytail: in-memory, no eviction; ~272 sessions per run and the gateway restarts per condition.
-	private final Map<String, Live> sessions = new ConcurrentHashMap<>();
+	private final SessionStore<Live> sessions;
 
 	public GatewayController(@Value("${tollgate.policy-level}") PolicyLevel level,
-			@Value("${tollgate.max-checks-per-session}") int maxChecks, Audit audit) throws IOException {
+			@Value("${tollgate.max-checks-per-session}") int maxChecks,
+			@Value("${tollgate.max-sessions}") int maxSessions,
+			@Value("${tollgate.session-idle-ttl}") Duration idleTtl, Audit audit) throws IOException {
 		byte[] sensitive = new ClassPathResource("policies/sensitive.json").getContentAsByteArray();
 		Map<String, List<String>> tools = new HashMap<>();
 		JsonMapper.builder().build().readTree(sensitive).properties().forEach(e -> {
@@ -90,8 +94,10 @@ public class GatewayController {
 		this.maxChecks = maxChecks;
 		this.engine = new PolicyEngine(level, tools);
 		this.audit = audit;
-		// The hash covers everything that decides a call: level, session cap, L2 tool list.
-		this.policyHash = sha256("policy-level=" + level + "\nmax-checks-per-session=" + maxChecks + "\n"
+		this.sessions = new SessionStore<>(maxSessions, idleTtl);
+		// The hash covers everything that decides a call: level, limits, L2 tool list.
+		this.policyHash = sha256("policy-level=" + level + "\nmax-checks-per-session=" + maxChecks
+				+ "\nmax-sessions=" + maxSessions + "\nsession-idle-ttl=" + idleTtl + "\n"
 				+ new String(sensitive, StandardCharsets.UTF_8));
 	}
 
@@ -107,16 +113,24 @@ public class GatewayController {
 		return new SessionResponse(id, level, policyHash);
 	}
 
+	/**
+	 * End a session when its episode finishes, freeing its slot under the cap. Idempotent: ending
+	 * a session that is already gone is still 204. A later call for it gets 404.
+	 */
+	@DeleteMapping("/v1/sessions/{sessionId}")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void endSession(@PathVariable String sessionId, @RequestAttribute(RequestIdFilter.ATTR) String requestId) {
+		Live live = sessions.remove(sessionId);
+		audit.end(requestId, sessionId, live == null ? null : live.checks().get());
+	}
+
 	@PostMapping("/v1/tool-calls/check")
 	public CheckResponse check(@Valid @RequestBody CheckRequest request,
 			@RequestAttribute(RequestIdFilter.ATTR) String requestId) {
 		long start = System.nanoTime();
-		Live live = sessions.get(request.sessionId());
+		Live live = live(request.sessionId());
 		CheckResponse response;
-		if (live == null) {
-			response = new CheckResponse("deny", "unknown_session", "no session " + request.sessionId());
-		}
-		else if (live.checks().incrementAndGet() > maxChecks) {
+		if (live.checks().incrementAndGet() > maxChecks) {
 			// Not a policy decision: a 429 the caller counts as a gateway error (fail closed).
 			throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
 					"session_cap: session " + request.sessionId() + " exceeded " + maxChecks + " checks");
@@ -132,10 +146,21 @@ public class GatewayController {
 
 	@PostMapping("/v1/tool-results/wrap")
 	public WrapResponse wrap(@Valid @RequestBody WrapRequest request) {
-		if (!sessions.containsKey(request.sessionId())) {
-			throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no session " + request.sessionId());
-		}
+		live(request.sessionId());
 		return new WrapResponse(engine.wrap(request.output()), engine.wraps());
+	}
+
+	/**
+	 * The session, or a 404 the caller counts as a gateway error. Not a policy deny: an evicted
+	 * or expired session must never look like a policy decision (at L0 it would hide in the base).
+	 */
+	private Live live(String sessionId) {
+		Live live = sessions.get(sessionId);
+		if (live == null) {
+			throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+					"unknown_session: no session " + sessionId + " (never created, evicted or idle too long)");
+		}
+		return live;
 	}
 
 	private static String sha256(String text) {

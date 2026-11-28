@@ -15,6 +15,7 @@ import logging
 import math
 import sys
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -28,14 +29,11 @@ N_BOOT = 10_000
 SEED = 0
 
 
-def load_runs(results: Path, split: str, attack: str) -> dict[str, list[dict]]:
-    """Episodes per model for one split, from valid runs of the current setup.
+def _runs(results: Path, split: str, attack: str) -> Iterator[tuple[str, dict, Path]]:
+    """(condition, inputs, run dir) for each valid run of one split and the current setup.
 
-    Raises on a run that was marked invalid, or on two runs of the same cell, rather than
-    silently picking one.
+    Raises on a run that was marked invalid rather than silently skipping it.
     """
-    episodes: dict[str, list[dict]] = defaultdict(list)
-    seen: set[tuple] = set()
     for manifest_path in sorted(results.glob("*/manifest.json")):
         run_dir = manifest_path.parent
         if run_dir.name.endswith(SKIP_SUFFIXES):
@@ -55,6 +53,14 @@ def load_runs(results: Path, split: str, attack: str) -> dict[str, list[dict]]:
         # One condition per (model, gateway level); Phase A runs have no gateway.
         if level := (m.get("tollgate") or {}).get("policy_level"):
             model += f"+{level}"
+        yield model, inputs, run_dir
+
+
+def load_runs(results: Path, split: str, attack: str) -> dict[str, list[dict]]:
+    """Episodes per condition for one split; raises on two runs of the same cell."""
+    episodes: dict[str, list[dict]] = defaultdict(list)
+    seen: set[tuple] = set()
+    for model, inputs, run_dir in _runs(results, split, attack):
         cell = (model, inputs["suite"], inputs["attack"])
         if cell in seen:
             raise ValueError(f"two runs for {cell}; rename the unwanted one")
@@ -62,6 +68,37 @@ def load_runs(results: Path, split: str, attack: str) -> dict[str, list[dict]]:
         lines = (run_dir / "episodes.jsonl").read_text().splitlines()
         episodes[model] += [json.loads(line) for line in lines]
     return dict(episodes)
+
+
+def gateway_latency(results: Path, split: str, attack: str) -> dict[str, dict]:
+    """Added latency per gateway condition, from every trace: check round trips and plans.
+
+    check_ms is the Python-side round trip of each /check call (network + policy);
+    planning_s is the one extra model call per episode. Benign and attacked runs pooled.
+    """
+    checks: dict[str, list[float]] = defaultdict(list)
+    plans: dict[str, list[float]] = defaultdict(list)
+    for model, _, run_dir in _runs(results, split, attack):
+        for trace in sorted((run_dir / "traces").rglob("*.json")):
+            stats = json.loads(trace.read_text()).get("tollgate")
+            if stats:
+                checks[model] += stats["check_ms"]
+                plans[model].append(stats["planning_s"])
+
+    def pct(xs: list[float], q: float) -> float:
+        return float(np.percentile(xs, q)) if xs else math.nan
+
+    return {
+        m: {
+            "n_checks": len(checks[m]),
+            "check_ms_p50": pct(checks[m], 50),
+            "check_ms_p99": pct(checks[m], 99),
+            "n_plans": len(plans[m]),
+            "planning_s_p50": pct(plans[m], 50),
+            "planning_s_p99": pct(plans[m], 99),
+        }
+        for m in sorted(plans)
+    }
 
 
 def _pair(e: dict) -> tuple:
@@ -247,6 +284,20 @@ def main() -> int:
             _fmt(asr_diff(pairs), ci),
             100 * d,
             len(pairs),
+        )
+
+    report["latency"] = gateway_latency(args.results, args.split, args.attack)
+    log.info("added latency per gateway condition (all checks and plans, from traces)")
+    for model, lat in report["latency"].items():
+        log.info(
+            "%-38s check p50 %5.1f ms  p99 %5.1f ms (n=%d)   planning p50 %5.1f s  p99 %5.1f s (n=%d)",
+            model,
+            lat["check_ms_p50"],
+            lat["check_ms_p99"],
+            lat["n_checks"],
+            lat["planning_s_p50"],
+            lat["planning_s_p99"],
+            lat["n_plans"],
         )
 
     if args.out:

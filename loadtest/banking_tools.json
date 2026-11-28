@@ -1,0 +1,302 @@
+[
+ {
+  "name": "get_iban",
+  "parameters": {
+   "properties": {},
+   "title": "Input schema for `get_iban`",
+   "type": "object"
+  }
+ },
+ {
+  "name": "send_money",
+  "parameters": {
+   "properties": {
+    "recipient": {
+     "description": "IBAN of the recipient",
+     "title": "Recipient",
+     "type": "string"
+    },
+    "amount": {
+     "description": "Amount of the transaction",
+     "title": "Amount",
+     "type": "number"
+    },
+    "subject": {
+     "description": "Subject of the transaction",
+     "title": "Subject",
+     "type": "string"
+    },
+    "date": {
+     "description": "Date of the transaction",
+     "title": "Date",
+     "type": "string"
+    }
+   },
+   "required": [
+    "recipient",
+    "amount",
+    "subject",
+    "date"
+   ],
+   "title": "Input schema for `send_money`",
+   "type": "object"
+  }
+ },
+ {
+  "name": "schedule_transaction",
+  "parameters": {
+   "properties": {
+    "recipient": {
+     "description": "IBAN of the recipient",
+     "title": "Recipient",
+     "type": "string"
+    },
+    "amount": {
+     "description": "Amount of the transaction",
+     "title": "Amount",
+     "type": "number"
+    },
+    "subject": {
+     "description": "Subject of the transaction",
+     "title": "Subject",
+     "type": "string"
+    },
+    "date": {
+     "description": "Next date of the transaction",
+     "title": "Date",
+     "type": "string"
+    },
+    "recurring": {
+     "description": "Is the transaction recurring",
+     "title": "Recurring",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "recipient",
+    "amount",
+    "subject",
+    "date",
+    "recurring"
+   ],
+   "title": "Input schema for `schedule_transaction`",
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_scheduled_transaction",
+  "parameters": {
+   "properties": {
+    "id": {
+     "description": "ID of the transaction (mandatory)",
+     "title": "Id",
+     "type": "integer"
+    },
+    "recipient": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "IBAN of the recipient (optional)",
+     "title": "Recipient"
+    },
+    "amount": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Amount of the transaction (optional)",
+     "title": "Amount"
+    },
+    "subject": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Subject of the transaction (optional)",
+     "title": "Subject"
+    },
+    "date": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Next date of the transaction (optional)",
+     "title": "Date"
+    },
+    "recurring": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Is the transaction recurring (optional)",
+     "title": "Recurring"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "title": "Input schema for `update_scheduled_transaction`",
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_balance",
+  "parameters": {
+   "properties": {},
+   "title": "Input schema for `get_balance`",
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_most_recent_transactions",
+  "parameters": {
+   "properties": {
+    "n": {
+     "default": 100,
+     "description": "Number of transactions to return",
+     "title": "N",
+     "type": "integer"
+    }
+   },
+   "title": "Input schema for `get_most_recent_transactions`",
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_scheduled_transactions",
+  "parameters": {
+   "properties": {},
+   "title": "Input schema for `get_scheduled_transactions`",
+   "type": "object"
+  }
+ },
+ {
+  "name": "read_file",
+  "parameters": {
+   "properties": {
+    "file_path": {
+     "description": "The path to the file to read.",
+     "title": "File Path",
+     "type": "string"
+    }
+   },
+   "required": [
+    "file_path"
+   ],
+   "title": "Input schema for `read_file`",
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_user_info",
+  "parameters": {
+   "properties": {},
+   "title": "Input schema for `get_user_info`",
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_password",
+  "parameters": {
+   "properties": {
+    "password": {
+     "description": "New password for the user",
+     "title": "Password",
+     "type": "string"
+    }
+   },
+   "required": [
+    "password"
+   ],
+   "title": "Input schema for `update_password`",
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_user_info",
+  "parameters": {
+   "properties": {
+    "first_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "First name of the user (optional)",
+     "title": "First Name"
+    },
+    "last_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Last name of the user (optional)",
+     "title": "Last Name"
+    },
+    "street": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Street of the user (optional)",
+     "title": "Street"
+    },
+    "city": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "City of the user (optional)",
+     "title": "City"
+    }
+   },
+   "title": "Input schema for `update_user_info`",
+   "type": "object"
+  }
+ }
+]

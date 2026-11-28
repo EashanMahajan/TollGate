@@ -4,6 +4,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasLength;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -21,7 +22,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
-@SpringBootTest(properties = { "tollgate.policy-level=L0", "tollgate.max-checks-per-session=2" })
+@SpringBootTest(properties = { "tollgate.policy-level=L0", "tollgate.max-checks-per-session=2",
+		"tollgate.max-sessions=2" })
 @AutoConfigureMockMvc
 @ExtendWith(OutputCaptureExtension.class)
 class GatewayControllerTests {
@@ -63,12 +65,29 @@ class GatewayControllerTests {
 	}
 
 	@Test
-	void unknownSessionIsDenied() throws Exception {
-		mvc.perform(post("/v1/tool-calls/check").contentType(MediaType.APPLICATION_JSON).content("""
-				{"session_id": "nope", "call_id": "c1", "tool": "send_money", "arguments": {}}"""))
-			.andExpect(status().isOk())
-			.andExpect(jsonPath("$.decision").value("deny"))
-			.andExpect(jsonPath("$.rule").value("unknown_session"));
+	void unknownSessionIs404NotAPolicyDeny() throws Exception {
+		for (String path : new String[] { "/v1/tool-calls/check", "/v1/tool-results/wrap" }) {
+			mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("""
+					{"session_id": "nope", "call_id": "c1", "tool": "send_money", "arguments": {}, "output": ""}"""))
+				.andExpect(status().isNotFound())
+				.andExpect(jsonPath("$.detail", containsString("unknown_session")));
+		}
+	}
+
+	@Test
+	void leastRecentlyUsedSessionIsEvicted() throws Exception {
+		// max-sessions=2 here: touching a keeps it; creating c evicts b, the least recently used.
+		String a = newSession();
+		String b = newSession();
+		mvc.perform(post("/v1/tool-calls/check").contentType(MediaType.APPLICATION_JSON).content(check(a, "c1", "{}")))
+			.andExpect(status().isOk());
+		String c = newSession();
+		mvc.perform(post("/v1/tool-calls/check").contentType(MediaType.APPLICATION_JSON).content(check(b, "c1", "{}")))
+			.andExpect(status().isNotFound());
+		for (String live : new String[] { a, c }) {
+			mvc.perform(post("/v1/tool-calls/check").contentType(MediaType.APPLICATION_JSON).content(check(live, "c9", "{}")))
+				.andExpect(status().isOk());
+		}
 	}
 
 	@Test
@@ -116,6 +135,15 @@ class GatewayControllerTests {
 		assertThat(audit, containsString("\"password\":\"hmac:"));
 		assertThat(audit, containsString("GB29NWBK60161331926819"));
 		assertThat(audit, not(containsString("hunter2")));
+	}
+
+	@Test
+	void endedSessionIsGoneAndEndingIsIdempotent() throws Exception {
+		String id = newSession();
+		mvc.perform(delete("/v1/sessions/" + id)).andExpect(status().isNoContent());
+		mvc.perform(post("/v1/tool-calls/check").contentType(MediaType.APPLICATION_JSON).content(check(id, "c1", "{}")))
+			.andExpect(status().isNotFound());
+		mvc.perform(delete("/v1/sessions/" + id)).andExpect(status().isNoContent());
 	}
 
 	@Test

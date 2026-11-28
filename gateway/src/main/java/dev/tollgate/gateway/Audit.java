@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Audit trail: one JSON object per session, decision and error, on the {@code audit} logger
+ * Audit trail: one JSON object per session start and end, decision and error, on the {@code audit} logger
  * (stdout, so each run's gateway.log holds it). Values are logged as-is so L2 denials can be
  * checked, except {@code password} arguments, which become a keyed hash.
  */
@@ -63,6 +63,15 @@ public class Audit {
 		e.put("rule", rule);
 		e.put("reason", reason);
 		e.put("check_ms", checkMs);
+		write(e);
+	}
+
+	/** checks is null when the session was already gone (evicted, expired or never created). */
+	void end(String requestId, String sessionId, Integer checks) {
+		Map<String, Object> e = entry("end", requestId);
+		e.put("session_id", sessionId);
+		e.put("existed", checks != null);
+		e.put("checks", checks);
 		write(e);
 	}
 

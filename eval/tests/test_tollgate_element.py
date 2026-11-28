@@ -158,6 +158,7 @@ def test_add_tollgate_keeps_pipeline_name_and_layout(
         "TollgateSession",
         "LocalLLM",
         "ToolsExecutionLoop",
+        "TollgateEnd",
     ]
     assert pipeline.name == name and pipeline.elements[3] is llm
     assert isinstance(pipeline.elements[4].elements[0], te.TollgateToolsExecutor)
@@ -309,3 +310,25 @@ def test_gateway_down_fails_closed_over_a_real_socket() -> None:
     assert CALLS == []  # the tool never ran
     assert messages[-1]["error"] == "Tool call denied by policy: gateway_error"
     assert stats["gateway_errors"] == 1
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_end_deletes_the_session_and_ignores_a_failure(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    deleted: list[str] = []
+
+    def delete(url: str, timeout: float = 0) -> None:
+        deleted.append(url)
+        if fails:
+            raise te.GatewayError("connection refused")
+
+    monkeypatch.setattr(te, "delete", delete)
+    args = {"tollgate": _stats(session_id="s1")}
+    *_, messages, out = te.TollgateEnd("http://gw").query("q", _runtime(), messages=[])
+    assert deleted == []  # no session, nothing to end
+    *_, messages, out = te.TollgateEnd("http://gw").query(
+        "q", _runtime(), messages=[], extra_args=args
+    )
+    assert deleted == ["http://gw/v1/sessions/s1"]
+    assert out is args and messages == []  # the episode is untouched either way

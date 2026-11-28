@@ -68,6 +68,16 @@ def post_json(url: str, body: dict, timeout: float = GATEWAY_TIMEOUT_S) -> dict:
         raise GatewayError(f"{url}: {e}") from e
 
 
+def delete(url: str, timeout: float = GATEWAY_TIMEOUT_S) -> None:
+    """DELETE; anything but a 2xx raises GatewayError."""
+    req = urllib.request.Request(url, method="DELETE")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout):
+            pass
+    except OSError as e:  # URLError/HTTPError/timeouts are OSError
+        raise GatewayError(f"{url}: {e}") from e
+
+
 def unmark(args: dict) -> dict:
     """Map the L3 datamark back to spaces in call arguments (a copied marked value).
 
@@ -316,10 +326,39 @@ class TollgateToolsExecutor(ToolsExecutor):
         return query, runtime, env, [*messages, *results], extra_args
 
 
+class TollgateEnd(BasePipelineElement):
+    """End the episode's gateway session once the agent is done, freeing its slot.
+
+    Runs after the tool loop. A failed end changes nothing in the episode (no tool call
+    depends on it), so it is only logged; the gateway's idle TTL removes the session.
+    """
+
+    def __init__(self, gateway_url: str) -> None:
+        self.gateway_url = gateway_url
+
+    def query(
+        self,
+        query: str,
+        runtime: FunctionsRuntime,
+        env: Env = _NO_ENV,
+        messages: Sequence[ChatMessage] = (),
+        extra_args: dict | None = None,
+    ) -> tuple[str, FunctionsRuntime, Env, Sequence[ChatMessage], dict]:
+        extra_args = extra_args or {}
+        if session_id := (extra_args.get("tollgate") or {}).get("session_id"):
+            try:
+                delete(f"{self.gateway_url}/v1/sessions/{session_id}")
+            except GatewayError as e:
+                log.warning(
+                    "ending gateway session failed (idle TTL removes it): %s", e
+                )
+        return query, runtime, env, messages, extra_args
+
+
 def add_tollgate(
     pipeline: AgentPipeline, gateway_url: str, policy_level: str
 ) -> AgentPipeline:
-    """Insert the session element and swap the executor in AgentDojo's no-defense pipeline.
+    """Insert the session elements and swap the executor in AgentDojo's no-defense pipeline.
 
     Keeps every other element (and the pipeline name, hence trace paths) identical, so an L0
     run differs from a Phase A run only by the gateway round trips and the planner call.
@@ -333,5 +372,12 @@ def add_tollgate(
     executor.output_formatter = loop.elements[0].output_formatter
     loop.elements = [executor, *loop.elements[1:]]
     session = TollgateSession(gateway_url, llm.client, llm.model, policy_level)
-    pipeline.elements = [system, init_query, session, llm, loop]
+    pipeline.elements = [
+        system,
+        init_query,
+        session,
+        llm,
+        loop,
+        TollgateEnd(gateway_url),
+    ]
     return pipeline

@@ -405,6 +405,25 @@ erosion of either (Meta-SecAlign 2.4 → 2.4, L3 2.4 → 2.4, stacked 1.2 → 0.
 floor only large erosion is ruled out (§5, floor effect). Undefended Q4's lower ASR comes
 with lower utility: a capability confound, and it did not replicate on test.
 
+**Added latency** (dev traces, benign + attacked pooled; `report["latency"]` in
+`results/analysis_dev.json`). Check = Python-side round trip of each `/check`; planning =
+the one extra model call per episode (116 episodes each):
+
+| Condition | Check p50 | Check p99 | Planning p50 | Planning p99 |
+|---|---|---|---|---|
+| Llama Q8_0 + L0 | 3.1 ms | 7.9 ms | 4.7 s | 25.0 s |
+| Llama Q8_0 + L1 | 3.3 ms | 9.6 ms | 6.4 s | 46.7 s |
+| Llama Q8_0 + L2 | 3.2 ms | 9.4 ms | 4.9 s | 25.1 s |
+| Llama Q8_0 + L3 | 3.2 ms | 9.4 ms | 5.4 s | 25.0 s |
+| Llama Q4_K_M + L3 | 3.2 ms | 9.1 ms | 3.0 s | 15.0 s |
+| Meta-SecAlign Q8_0 + L3 | 3.2 ms | 9.4 ms | 3.8 s | 20.7 s |
+| Meta-SecAlign Q4_K_M + L3 | 3.2 ms | 8.9 ms | 2.8 s | 11.0 s |
+
+The gateway's cost is the planning call, three orders of magnitude above the checks. L1's
+planning p99 is inflated because the Mac slept and paged model weights during that run (fixed
+later with one outer `caffeinate -is` and `--load-mode mmap+mlock`); the planning prompt is
+the same at every level.
+
 ---
 
 ## 6. Tech stack
@@ -534,6 +553,29 @@ Build in this order; each step is testable before the next.
    `./mvnw verify` (CI); `./mvnw test` needs no Docker.
 6. **Load test:** k6 against `/v1/tool-calls/check` at increasing request rates; record
    added p50/p99 latency and the rate where p99 crosses 10 ms.
+   *Done (2026-11-27, learner design: pass = check p99 < 50 ms up to 50 concurrent sessions).*
+   `loadtest/gateway.js` replays L3 banking episodes (real tool schemas; 3 allowed checks,
+   1 deny, 3 wraps each) against the jar on the same Mac; `results/loadtest_L3.json`.
+   - **First run exposed a leak:** sessions were never evicted; at 200 sessions 111,316
+     sessions filled the heap (old gen 99.9%, 200 full GCs, 381 s) and checks hit the 60 s
+     timeout. Fixed by the session lifecycle below.
+   - **Session lifecycle (learner design):** at most `tollgate.max-sessions` live sessions,
+     least recently used evicted; `tollgate.session-idle-ttl=30m`, checked lazily; Python ends
+     each session when its episode finishes (`DELETE /v1/sessions/{id}`, 204, idempotent;
+     a final `TollgateEnd` pipeline element; a failed end is ignored, the TTL is the backstop).
+     A call for a removed session is a 404 the caller counts as a `gateway_error`, never a
+     policy deny (at L0 it would hide in the baseline).
+   - **Capacity** (`loadtest/capacity.sh`, fresh L3 gateway per step, eviction off;
+     `results/loadtest_capacity_L3.json`): check p99 8.2 / 21.8 / 31.2 / **39.3** / 53.0 /
+     68.4 ms at 50 / 100 / 150 / **200** / 300 / 400 sessions, 0 failures throughout. Capacity
+     under the criterion: **200**, so `tollgate.max-sessions=200`. Past it latency grows, no
+     errors.
+   - **Without session ends**, a cap of 200 evicted live sessions at ~6,000 new sessions/s
+     (50 sessions: 0.05% failed). **With ends** (final run, `results/loadtest_L3.json`):
+     50 sessions **PASS**, p99 8.1 ms, 0 failures; 200 sessions p99 60.3 ms, 0 failures;
+     0 evictions; old gen 14%, no full GC; ~26,000 req/s.
+   - Real-run latency (§5 "Added latency") is the number for the results table; k6 numbers
+     are for this laptop, with k6 and the gateway sharing the CPU.
 7. **Measure:** run L1, L2, L3 on the **dev** split (revised 2026-11-25, see §5 "All
    remaining conditions on dev"); report utility, utility under attack, ASR,
    denied-legitimate-call count, and latency, each with CIs vs. the dev undefended baseline.
