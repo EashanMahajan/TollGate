@@ -608,6 +608,9 @@ Tollgate L3 rows remain.
 - Resume bullets from the real numbers (see §10).
 
 **Exit:** public repo, write-up linked from the README.
+*Done (2026-11-27):* [docs/writeup.md](docs/writeup.md) (linked from the README), README
+results table and figure (`eval/plots.py` → `docs/figures/dev_results.png`), resume bullets
+(§10). Making the repo public is the learner's step.
 
 **Rough total:** 7–10 weekends. Phase A + B alone (3–5 weekends) is a complete project.
 
@@ -640,6 +643,20 @@ Tollgate L3 rows remain.
 **`master_data.tex`:**
 - The head-to-head result: defense in the weights vs. in the system, with confidence intervals,
   and what quantization changed.
+
+**Filled (2026-11-27, real numbers; dev = preliminary):**
+- *SWE:* "Built Tollgate, a Spring Boot policy gateway that enforces per-task tool permissions
+  for LLM agents, cutting prompt-injection success from 9.6% to 2.4% on AgentDojo (dev split)
+  at <10 ms p99 per tool-call check; load-tested with k6 to 200 concurrent agent sessions
+  within a 50 ms p99 budget, finding and fixing a session memory leak."
+- *SWE, optional:* "Tested with JUnit, MockMvc and Testcontainers on the real Docker image; CI
+  on GitHub Actions; JSON audit log of every decision with keyed-hash redaction of secrets."
+- *Data:* "Compared weight-level (Meta-SecAlign) and system-level (gateway) prompt-injection
+  defenses on 8-bit vs 4-bit Llama-3.1-8B with paired cluster-bootstrap CIs: both cut attack
+  success from 9.6% to 2.4%, the gateway at an 11-point utility cost; 4-bit eroded neither by
+  more than ~4 points; showed the comparison of erosions is underpowered (~400 pairs needed)."
+- Honesty notes for interviews: the defended numbers are dev-split; the gateway's real latency
+  cost is the planning call (seconds), not the check (milliseconds).
 
 **Skills this backs with real work:** Java, Spring Boot, Testing, CI/CD, monitoring, AI safety,
 quantization.

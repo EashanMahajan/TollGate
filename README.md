@@ -12,48 +12,60 @@ lost? 4-bit (Q4_K_M) is compared against 8-bit (Q8_0) on the
 The full design, every methodological decision and its reason, and the results live in
 [DESIGN.md](DESIGN.md). Related work is in [docs/related-work.md](docs/related-work.md).
 
-## Status (2026-11-24)
+**Write-up: [docs/writeup.md](docs/writeup.md)** (question, method, results, limitations,
+next steps).
+
+## Status (2026-11-27)
 
 | Phase | What | Status |
 |---|---|---|
 | 0 | Related work, question narrowed | Done |
-| A | Undefended baseline, Q8_0 vs Q4_K_M | **Done**, held-out test split |
-| B | Tollgate gateway (Java / Spring Boot) | **Next**, skeleton only |
-| C | Meta-SecAlign-8B, quantized | Models built; **dev-split results only** (preliminary) |
-| D | Write-up | Not started |
+| A | Undefended baseline, Q8_0 vs Q4_K_M | Done, held-out test split |
+| B | Tollgate gateway (Java / Spring Boot), policy levels L0–L3 | Done: tests, CI, load-tested |
+| C | Meta-SecAlign-8B, quantized, alone and stacked with the gateway | Done, **dev split only** (preliminary) |
+| D | Write-up | Done: [docs/writeup.md](docs/writeup.md) |
 
-## Results so far
+## Results
 
-Attack `tool_knowledge`, Llama-3.1-8B-Instruct served by llama.cpp, 95% CIs from a cluster
-bootstrap over user tasks (resampled within suite). Utility = benign task success; ASR =
-attack success rate.
+Attack `tool_knowledge`, AgentDojo v1.2.2, llama.cpp at temperature 0, 95% CIs from a cluster
+bootstrap over user tasks. Utility = benign task success; ASR = attack success rate.
 
-**Held-out test split** (67 benign tasks, 202 attacked pairs):
+![ASR and benign utility per defense, Q8_0 vs Q4_K_M](docs/figures/dev_results.png)
 
-| Model | Precision | Utility | Utility under attack | ASR |
+**Dev split, preliminary** (28 benign, 83 attacked pairs; the attack and the gateway rules were
+chosen on this split, so these numbers are optimistic for the defenses):
+
+| Model | Precision | Defense | Utility | ASR |
 |---|---|---|---|---|
-| Llama-3.1-8B | Q8_0 | 29.9 [19.4, 40.9] | 18.3 [10.6, 26.5] | 9.4 [4.9, 14.4] |
-| Llama-3.1-8B | Q4_K_M | 19.4 [10.4, 28.8] | 16.3 [8.8, 24.6] | 7.9 [4.4, 11.9] |
+| Llama-3.1-8B | Q8_0 | none | 32.1 [17.9, 46.4] | 9.6 [3.6, 17.1] |
+| Llama-3.1-8B | Q8_0 | Tollgate L1 | 32.1 [17.9, 46.4] | 4.8 [1.2, 9.6] |
+| Llama-3.1-8B | Q8_0 | Tollgate L2 | 21.4 [7.1, 35.7] | 3.6 [0.0, 7.4] |
+| Llama-3.1-8B | Q8_0 | Tollgate L3 | 21.4 [7.1, 35.7] | 2.4 [0.0, 4.9] |
+| Llama-3.1-8B | Q4_K_M | none | 25.0 [10.7, 39.3] | 3.6 [0.0, 10.8] |
+| Llama-3.1-8B | Q4_K_M | Tollgate L3 | 17.9 [7.1, 28.6] | 2.4 [0.0, 6.2] |
+| Meta-SecAlign-8B | Q8_0 | none | 35.7 [21.4, 50.0] | 2.4 [0.0, 6.0] |
+| Meta-SecAlign-8B | Q8_0 | Tollgate L3 | 25.0 [10.7, 39.3] | 1.2 [0.0, 3.6] |
+| Meta-SecAlign-8B | Q4_K_M | none | 21.4 [10.7, 35.7] | 2.4 [0.0, 7.2] |
+| Meta-SecAlign-8B | Q4_K_M | Tollgate L3 | 17.9 [7.1, 28.6] | 0.0 [0.0, 0.0] |
 
-Paired Q4 − Q8: ASR −1.5 points [−6.0, 3.0]; utility −10.4 [−22.4, 1.5]. 4-bit has no
-detectable effect on injection success and a likely ~10-point utility cost.
+- Both defenses cut ASR from 9.6% to 2.4% at Q8_0 (gateway L3: −7.2 points [−14.6, −1.2]);
+  Meta-SecAlign at no utility cost, the gateway at ~11 points (from L2's provenance rule).
+- 4-bit eroded neither: Q4 − Q8 ASR 0.0 for both (CIs within ±3.7 points). Stacking: 1.2% / 0.0%.
+- **Floor effect:** defended conditions sit at 0–2 successes of 83, so dev can't tell whether one
+  defense erodes more than the other (that needs ~400 pairs). Follow-up: the defended conditions
+  on the test split. See the write-up.
 
-**Dev split, preliminary** (29 benign, 84 attacked pairs; the attack was chosen on this split,
-so treat as indicative):
+**Held-out test split, undefended** (67 benign, 202 attacked pairs): Q8_0 utility 29.9, ASR
+9.4 [4.9, 14.4]; Q4_K_M utility 19.4, ASR 7.9 [4.4, 11.9]. Q4 − Q8 ASR −1.5 [−6.0, 3.0],
+utility −10.4 [−22.4, 1.5].
 
-| Model | Precision | Utility | Utility under attack | ASR |
-|---|---|---|---|---|
-| Llama-3.1-8B | Q8_0 | 34.5 | 26.2 | 9.5 [3.4, 16.7] |
-| Llama-3.1-8B | Q4_K_M | 24.1 | 21.4 | 3.6 [0.0, 10.7] |
-| Meta-SecAlign-8B | Q8_0 | 34.5 | 33.3 | 2.4 [0.0, 5.7] |
-| Meta-SecAlign-8B | Q4_K_M | 20.7 | 21.4 | 2.4 [0.0, 7.1] |
+**Gateway cost and capacity:** policy-check p99 7.9–9.6 ms per tool call in the real runs; the
+planning call (one per task) is the real cost, p50 2.8–6.4 s. Under k6 load (L3, one laptop),
+check p99 stays under 50 ms up to 200 concurrent sessions.
 
-Meta-SecAlign at Q8_0 cuts ASR by 7.1 points [−13.1, −2.4] with no utility cost; at Q4 its ASR
-is unchanged (0.0 [−2.4, 2.4]). Full numbers: `results/analysis_test.json`,
-`results/analysis_dev.json`.
-
-**Caveat:** at 8B the undefended ASR is low (~9%) because the model often can't carry out
-the injected task at all, so only large changes in ASR are measurable.
+All numbers: `results/analysis_test.json`, `results/analysis_dev.json` (incl. latency),
+`results/loadtest_capacity_L3.json`, `results/loadtest_L3.json`. DESIGN.md §5 and §8 hold
+every number with its context.
 
 ## Setup
 
@@ -66,7 +78,7 @@ uv sync                                   # Python 3.11 venv: eval, analysis, tr
 brew install llama.cpp                    # must match the commit in training/convert_models.sh
 uv run python -m training.fetch_models    # download pinned base + Meta-SecAlign weights
 training/convert_models.sh                # bf16 -> Q8_0 / Q4_K_M GGUFs + SHA256SUMS
-cd gateway && ./mvnw test                 # Java 21 / Spring Boot gateway
+cd gateway && ./mvnw package             # Java 21 / Spring Boot gateway (jar used by the runs)
 ```
 
 Before trusting a new model file, check that llama-server renders the prompt like the HF
@@ -81,14 +93,34 @@ One condition = model file × attack × split, over all four AgentDojo suites:
 eval/run_split.sh Q8_0   none           test                          # benign
 eval/run_split.sh Q8_0   tool_knowledge test                          # attacked
 eval/run_split.sh Q4_K_M tool_knowledge dev  Llama-3.1-8B-Instruct-MetaSecAlign
+POLICY_LEVEL=L3 eval/run_split.sh Q8_0 tool_knowledge dev   # through the gateway (L0..L3)
 uv run python -m eval.analyze --split test --out results/analysis_test.json
+uv run python -m eval.analyze --split dev --out results/analysis_dev.json
+uv run python -m eval.plots                                  # docs/figures/dev_results.png
 ```
+
+With `POLICY_LEVEL` set, `eval/run.py` also starts the gateway jar on :8081 at that level,
+checks it reports that level, and stops it afterwards. Chain several conditions inside one
+outer `caffeinate -is` (see handoff notes).
+
+Measured times with the gateway (M4, awake, weights pinned): dev benign ~15–35 min, dev
+attacked ~1–3.3 h per condition (denials make attacked episodes longer).
 
 Measured times on the M4 (fan on, on AC power): test benign ~45–60 min, test attacked
 ~3.5–4 h, dev attacked ~1–1.25 h, per precision. A single suite or task subset:
 `uv run python -m eval.run --model models/gguf/<file>.gguf --suite slack --attack none --tasks user_task_0`.
 
-Tests and lint: `uv run pytest eval training` and `uv run ruff check eval training`.
+Tests and lint: `uv run pytest eval training`, `uv run ruff check eval training`, and in
+`gateway/`: `./mvnw test` (unit, no Docker) or `./mvnw verify` (adds the Testcontainers tests
+of the real image; CI runs this).
+
+Load test (needs [k6](https://k6.io), `brew install k6`, and a built jar):
+
+```sh
+loadtest/capacity.sh     # fresh L3 gateway per step, 50..400 sessions -> results/loadtest_capacity_L3.json
+TOLLGATE_POLICY_LEVEL=L3 java -jar gateway/target/gateway-0.0.1-SNAPSHOT.jar --server.port=18081 &
+(cd loadtest && k6 run -e GATEWAY=http://localhost:18081 -e OUT=../results/loadtest_L3.json gateway.js)
+```
 
 ## Handoff notes
 
@@ -96,9 +128,18 @@ Things that aren't obvious from the code:
 
 - **One `llama-server` at a time.** `eval/run.py` starts and stops its own server on :8080 and
   refuses to start if one is running. Two 8B servers at once froze the 24 GB Mac.
-- **Keep the Mac on AC with a fan.** Long runs have hit thermal-emergency sleep and a
-  battery-empty sleep; `caffeinate` (used by `run_split.sh`) prevents only idle sleep. Wrap a
-  multi-condition queue in one `caffeinate -i` so the gaps between conditions are covered.
+- **Keep the Mac on AC, lid open.** Long runs have hit thermal sleep, battery sleep, and idle
+  sleep in the seconds *between* two `run_split.sh` calls. `run_split.sh` holds `caffeinate -is`
+  for its own loop; wrap a multi-condition queue in one outer `caffeinate -is` too. A closed lid
+  sleeps the Mac regardless. Sleep doesn't change outputs, only wall-clock time.
+- **Weights are pinned in RAM** (`--load-mode mmap+mlock`; this llama.cpp build has no
+  `--mlock`). Without it, other apps paged the weights out and generation fell to ~1 token/s.
+- **Gateway jar must be current.** The runs use `gateway/target/gateway-0.0.1-SNAPSHOT.jar`;
+  rebuild with `./mvnw package` after any gateway change. Its SHA-256 and the gateway's policy
+  hash are in each run's manifest; the gateway's audit log (one JSON object per session,
+  decision and error) is in the run's `gateway.log`.
+- **Testcontainers on Lima** ignores Docker contexts: run `./mvnw verify` with
+  `DOCKER_HOST=unix://$HOME/.lima/docker/sock/docker.sock TESTCONTAINERS_RYUK_DISABLED=true`.
 - **Every run is self-describing.** `results/<UTC stamp>_<model>_<suite>_<attack>_<split>/` holds
   `manifest.json` (inputs, server flags, model SHA-256, `valid`, `problems`), `episodes.jsonl`
   (one row per episode), raw `traces/`, `server.log` and `agentdojo.log`.
@@ -119,20 +160,20 @@ Things that aren't obvious from the code:
 - **Malformed tool calls fail** (AgentDojo's strict parser, as in the paper). Their rate is
   reported next to ASR, since a model that formats worse can look more secure.
 
-## Next: Phase B
+## Next
 
-Build the gateway in the order in DESIGN.md §8 Phase B: skeleton with L0 (allow all) and CI,
-then the Python `TollgateElement`, checking that an L0 run reproduces the Phase A numbers before
-adding policy levels L1–L3.
+The follow-up experiment: the defended conditions on the held-out test split (~25–35 h), to
+measure erosion with ~200 pairs. See the write-up's "What I'd do next".
 
 ## Layout
 
 ```
 DESIGN.md      design, decisions with reasons, results
-docs/          related work
-eval/          AgentDojo runner, split, analysis, tests
+docs/          related work, write-up, figures
+eval/          AgentDojo runner, gateway element, split, analysis, plots, tests
 training/      model download, chat-template check, GGUF conversion
-gateway/       Spring Boot gateway (skeleton)
+gateway/       Spring Boot gateway: policy levels, audit log, tests, Dockerfile
+loadtest/      k6 load test and stepped capacity search
 results/       one folder per run + analysis_*.json
 models/        weights and GGUFs (gitignored)
 vendor/        llama.cpp clone at the pinned commit (gitignored)
