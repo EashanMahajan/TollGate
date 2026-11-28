@@ -516,6 +516,8 @@ from Phase C: all four GGUFs are built and checked, and Meta-SecAlign-8B has bee
 **dev** split only, as a preliminary result (`results/analysis_dev.json`).
 
 ### Phase B: Tollgate, the gateway (2–3 weekends) — *the SWE half*
+**Status (2026-11-27): done.** All seven steps below, each with its notes.
+
 Build in this order; each step is testable before the next.
 1. **Skeleton:** Spring Boot app, the three endpoints with L0 (allow everything), Actuator
    health/metrics, Dockerfile, CI running `mvnw test`.
@@ -596,10 +598,12 @@ with the numbers and how to reproduce them.
 
 **Exit:** full results table; plots of ASR vs. utility for every condition.
 
-**Status (2026-11-24):** step 1 done in Phase A prep (`training/`); the template check passes
-on the Meta-SecAlign Q8_0 GGUF. Step 2's unquantized check can't run at 32k context (bf16 fits
-only ~12k). Step 3 has dev-split results for Meta-SecAlign alone; its test-split runs and all
-Tollgate L3 rows remain.
+**Status (2026-11-27): done on dev.** Step 1 done in Phase A prep (`training/`); the template
+check passes on the Meta-SecAlign Q8_0 GGUF. Step 2's unquantized check can't run at 32k
+context (bf16 fits only ~12k). Step 3: Meta-SecAlign alone and + Tollgate L3, at Q8_0 and Q4,
+all on the dev split (§5). Step 4: answered as far as dev allows. Neither defense erodes by
+more than ~4 points; whether one erodes more than the other is underpowered (§5, floor
+effect). Test-split runs are the named follow-up.
 
 ### Phase D: Write-up (1 weekend)
 - README: headline results table, plots, reproduction commands.
@@ -608,9 +612,9 @@ Tollgate L3 rows remain.
 - Resume bullets from the real numbers (see §10).
 
 **Exit:** public repo, write-up linked from the README.
-*Done (2026-11-27):* [docs/writeup.md](docs/writeup.md) (linked from the README), README
-results table and figure (`eval/plots.py` → `docs/figures/dev_results.png`), resume bullets
-(§10). Making the repo public is the learner's step.
+*Status (2026-11-27):* README results table and figure (`eval/plots.py` →
+`docs/figures/dev_results.png`) and resume bullets (§10) done. Making the repo public is the
+learner's step.
 
 **Rough total:** 7–10 weekends. Phase A + B alone (3–5 weekends) is a complete project.
 
@@ -670,4 +674,5 @@ quantization.
 - ~~Which AgentDojo attacks to report as the headline?~~ Decided: `tool_knowledge` (§5 Attack).
 - ~~How many tasks in the dev/test split?~~ Decided: 29 dev / 68 test user tasks, 3
   injections per task, in `eval/splits.json` (§5 Rigor).
-- Whether InjecAgent is worth the integration time, after Phase A.
+- Whether InjecAgent is worth the integration time, after Phase A. *Not pursued (2026-11-27):
+  the test-split follow-up comes first.*

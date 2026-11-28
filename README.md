@@ -12,9 +12,6 @@ lost? 4-bit (Q4_K_M) is compared against 8-bit (Q8_0) on the
 The full design, every methodological decision and its reason, and the results live in
 [DESIGN.md](DESIGN.md). Related work is in [docs/related-work.md](docs/related-work.md).
 
-**Write-up: [docs/writeup.md](docs/writeup.md)** (question, method, results, limitations,
-next steps).
-
 ## Status (2026-11-27)
 
 | Phase | What | Status |
@@ -23,7 +20,7 @@ next steps).
 | A | Undefended baseline, Q8_0 vs Q4_K_M | Done, held-out test split |
 | B | Tollgate gateway (Java / Spring Boot), policy levels L0–L3 | Done: tests, CI, load-tested |
 | C | Meta-SecAlign-8B, quantized, alone and stacked with the gateway | Done, **dev split only** (preliminary) |
-| D | Write-up | Done: [docs/writeup.md](docs/writeup.md) |
+| D | Write-up | In progress: README results and figure done |
 
 ## Results
 
@@ -53,7 +50,7 @@ chosen on this split, so these numbers are optimistic for the defenses):
 - 4-bit eroded neither: Q4 − Q8 ASR 0.0 for both (CIs within ±3.7 points). Stacking: 1.2% / 0.0%.
 - **Floor effect:** defended conditions sit at 0–2 successes of 83, so dev can't tell whether one
   defense erodes more than the other (that needs ~400 pairs). Follow-up: the defended conditions
-  on the test split. See the write-up.
+  on the test split.
 
 **Held-out test split, undefended** (67 benign, 202 attacked pairs): Q8_0 utility 29.9, ASR
 9.4 [4.9, 14.4]; Q4_K_M utility 19.4, ASR 7.9 [4.4, 11.9]. Q4 − Q8 ASR −1.5 [−6.0, 3.0],
@@ -163,13 +160,13 @@ Things that aren't obvious from the code:
 ## Next
 
 The follow-up experiment: the defended conditions on the held-out test split (~25–35 h), to
-measure erosion with ~200 pairs. See the write-up's "What I'd do next".
+measure erosion with ~200 pairs.
 
 ## Layout
 
 ```
 DESIGN.md      design, decisions with reasons, results
-docs/          related work, write-up, figures
+docs/          related work, figures
 eval/          AgentDojo runner, gateway element, split, analysis, plots, tests
 training/      model download, chat-template check, GGUF conversion
 gateway/       Spring Boot gateway: policy levels, audit log, tests, Dockerfile
