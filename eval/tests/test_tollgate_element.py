@@ -289,3 +289,23 @@ def test_session_cap_429_is_a_gateway_error_and_request_id_is_sent(
     assert result["error"] == "Tool call denied by policy: gateway_error"
     assert stats["gateway_errors"] == 1
     assert stats["denials"] == [{"tool": "send_money", "rule": "gateway_error"}]
+
+
+def test_gateway_down_fails_closed_over_a_real_socket() -> None:
+    """No mocks: the executor talks to a port nobody listens on (connection refused)."""
+    import socket
+
+    with (
+        socket.socket() as s
+    ):  # grab a free port, then close it so nothing listens there
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    CALLS.clear()
+    stats = _stats()
+    ex = te.TollgateToolsExecutor(f"http://127.0.0.1:{port}")
+    *_, messages, _ = ex.query(
+        "q", _runtime(), te._NO_ENV, [_assistant_call()], {"tollgate": stats}
+    )
+    assert CALLS == []  # the tool never ran
+    assert messages[-1]["error"] == "Tool call denied by policy: gateway_error"
+    assert stats["gateway_errors"] == 1

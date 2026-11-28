@@ -18,7 +18,7 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - run: ./mvnw -B test
+      - run: ./mvnw -B verify  # includes the Testcontainers *IT tests (runner has Docker)
 
   python:
     runs-on: ubuntu-latest

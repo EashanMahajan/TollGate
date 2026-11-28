@@ -526,6 +526,12 @@ Build in this order; each step is testable before the next.
    - Not covered: global load limits (many sessions at once).
 5. **Integration tests:** Testcontainers runs the gateway image; tests cover allow, deny,
    malformed input, and gateway-down (fail closed).
+   *Done (2026-11-27, learner design).* Allow/deny/malformed are already covered by MockMvc,
+   so the container tests (`GatewayContainerIT`, built from the real Dockerfile) cover only
+   what MockMvc can't: the level comes from `TOLLGATE_POLICY_LEVEL` and is enforced over the
+   exposed port, and the image refuses to start without it. Fail-closed is the caller's
+   decision, so it is tested in Python against a real closed port. Container tests run in
+   `./mvnw verify` (CI); `./mvnw test` needs no Docker.
 6. **Load test:** k6 against `/v1/tool-calls/check` at increasing request rates; record
    added p50/p99 latency and the rate where p99 crosses 10 ms.
 7. **Measure:** run L1, L2, L3 on the **dev** split (revised 2026-11-25, see §5 "All
